@@ -1,0 +1,17 @@
+[package]
+name = "genro-bag"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Ordered hierarchical Genro Bags with node attributes"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+indexmap = "2"
+
+roxmltree = "0.21"
+uuid = {version="1", features=["v1","v4"]}
+num-bigint = "0.4"
+num-traits = "0.2"

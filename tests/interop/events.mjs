@@ -1,0 +1,10 @@
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const {Bag} = await import(pathToFileURL(join(process.env.GENRO_BAG_JS, 'src/index.js')));
+const bag = new Bag(), events = [];
+bag.subscribe('log', {any:e=>events.push([e.evt,e.pathlist,e.node.label,e.reason,Boolean(e.fired)])});
+for (const n of [1,2,2]) bag.setItem('order.quantity',n,null,'>',false,true,'input');
+bag.setItem('order.quantity',2,{unit:'each'},'>',false,true,'server');
+bag.setItem('order.signal','click',null,'>',false,true,null,true);
+bag.popNode('order.quantity','client');
+console.log(JSON.stringify(events));

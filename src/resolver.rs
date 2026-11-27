@@ -1,0 +1,559 @@
+//! Passive lazy values. A resolver runs only on an explicit read.
+//! The node's static value and its resolver are separate, including for null values.
+use crate::{Attrs, Bag, BagNode, Value};
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+mod builtins;
+pub use builtins::UuidVersion;
+mod registry;
+mod retry;
+pub use registry::ResolverRegistry;
+pub use retry::{RetryClass, RetryPolicy};
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ResolverError {
+    #[error("{0}")]
+    Load(String),
+    #[error("{message}")]
+    Classified { class: RetryClass, message: String },
+    #[error("opaque resolver cannot be executed locally")]
+    Opaque,
+    #[error("invalid resolver query: {0}")]
+    Query(String),
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum CachePolicy {
+    /// Zero cache duration. Every explicit read calls the loader.
+    #[default]
+    Never,
+    /// Any negative cache duration. Reload on reset or a declared parameter change.
+    Forever,
+    Ttl(Duration),
+}
+
+impl CachePolicy {
+    pub fn from_seconds(seconds: f64) -> Result<Self, ResolverError> {
+        if !seconds.is_finite() {
+            return Err(ResolverError::Load("cache duration must be finite".into()));
+        }
+        if seconds < 0.0 {
+            return Ok(Self::Forever);
+        }
+        if seconds == 0.0 {
+            return Ok(Self::Never);
+        }
+        Duration::try_from_secs_f64(seconds)
+            .map(Self::Ttl)
+            .map_err(|_| ResolverError::Load("cache duration is out of range".into()))
+    }
+}
+
+/// Callback resolvers are writable by default in both reference ports.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolverOptions {
+    pub cache: CachePolicy,
+    pub read_only: bool,
+    pub parameters: Attrs,
+}
+
+type ResultValue = Result<Value, ResolverError>;
+type Loader = dyn Fn(&Attrs) -> ResultValue + Send + Sync;
+#[derive(Clone)]
+enum Source {
+    Callback(Arc<Loader>),
+    Opaque(String),
+}
+
+pub struct Resolver {
+    source: Source,
+    options: ResolverOptions,
+    wire: Option<(String, Attrs)>,
+    retry: Option<RetryPolicy>,
+    as_bag: bool,
+    last_load: Option<(Instant, Attrs)>,
+    cached: Option<Box<Value>>,
+}
+
+// Python deepcopy rebuilds resolvers from their constructor/parameter state.
+// The callback implementation may be shared; the loaded result never is.
+impl Clone for Resolver {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            options: self.options.clone(),
+            wire: self.wire.clone(),
+            retry: self.retry.clone(),
+            as_bag: self.as_bag,
+            last_load: None,
+            cached: None,
+        }
+    }
+}
+
+impl fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match &self.source {
+            Source::Callback(_) => "callback",
+            Source::Opaque(_) => "opaque",
+        };
+        f.debug_struct("Resolver")
+            .field("kind", &kind)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+impl PartialEq for Resolver {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bag == other.as_bag
+            && self.options == other.options
+            && self.retry == other.retry
+            && self.wire == other.wire
+            && match (&self.source, &other.source) {
+                (Source::Callback(l), Source::Callback(r)) => Arc::ptr_eq(l, r),
+                (Source::Opaque(l), Source::Opaque(r)) => l == r,
+                _ => false,
+            }
+    }
+}
+
+impl Resolver {
+    fn new(source: Source, options: ResolverOptions) -> Self {
+        Self {
+            source,
+            options,
+            wire: None,
+            retry: None,
+            as_bag: false,
+            last_load: None,
+            cached: None,
+        }
+    }
+
+    pub fn callback<F>(options: ResolverOptions, callback: F) -> Self
+    where
+        F: Fn(&Attrs) -> ResultValue + Send + Sync + 'static,
+    {
+        Self::new(Source::Callback(Arc::new(callback)), options)
+    }
+
+    /// Construct a base resolver with Python's default storage policy. Explicit
+    /// read-only settings win; a getter without cache defaults to read-only.
+    pub fn from_loader<F>(
+        cache: CachePolicy,
+        read_only: Option<bool>,
+        parameters: Attrs,
+        load: F,
+    ) -> Self
+    where
+        F: Fn(&Attrs) -> ResultValue + Send + Sync + 'static,
+    {
+        let read_only = read_only
+            .unwrap_or(cache == CachePolicy::Never || cache == CachePolicy::Ttl(Duration::ZERO));
+        Self::callback(
+            ResolverOptions {
+                cache,
+                read_only,
+                parameters,
+            },
+            load,
+        )
+        .with_as_bag(!read_only)
+    }
+
+    /// Attempt the Python inline Bag conversion when this resolver is attached.
+    /// Nonconvertible or empty results remain their original type.
+    pub fn with_as_bag(mut self, as_bag: bool) -> Self {
+        self.wire = None;
+        self.as_bag = as_bag;
+        self
+    }
+
+    pub fn with_retry(mut self, policy: RetryPolicy) -> Self {
+        self.wire = None;
+        self.retry = Some(policy);
+        self
+    }
+
+    pub fn options(&self) -> &ResolverOptions {
+        &self.options
+    }
+
+    /// Invalidating a cache never evaluates the callback or changes the last static value.
+    pub fn reset(&mut self) {
+        self.last_load = None;
+    }
+
+    fn expired_at(&self, now: Instant) -> bool {
+        let Some((then, _)) = &self.last_load else {
+            return true;
+        };
+        match self.options.cache {
+            CachePolicy::Never => true,
+            CachePolicy::Forever => false,
+            CachePolicy::Ttl(ttl) => now.saturating_duration_since(*then) > ttl,
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        self.expired_at(Instant::now())
+    }
+
+    fn effective(&self, attributes: &Attrs, overrides: &Attrs) -> Attrs {
+        let mut result = self.options.parameters.clone();
+        for (key, value) in &mut result {
+            if let Some(current) = attributes.get(key) {
+                *value = current.clone();
+            }
+        }
+        result.extend(overrides.clone());
+        result
+    }
+
+    fn hit(&self, params: &Attrs, stored: Option<&Value>) -> Option<Value> {
+        if self.expired()
+            || self
+                .last_load
+                .as_ref()
+                .is_none_or(|(_, previous)| previous != params)
+        {
+            return None;
+        }
+        if !self.options.read_only && stored.is_some() {
+            stored.cloned()
+        } else {
+            self.cached.as_deref().cloned()
+        }
+    }
+
+    fn finalize(&mut self, params: Attrs, value: &Value, stored: Option<&mut Value>) {
+        self.last_load = Some((Instant::now(), params));
+        if !self.options.read_only {
+            if let Some(slot) = stored {
+                *slot = value.clone();
+                return;
+            }
+        }
+        if !self.options.read_only || self.options.cache != CachePolicy::Never {
+            self.cached = Some(Box::new(value.clone()));
+        }
+    }
+
+    fn load(&self, params: &Attrs) -> ResultValue {
+        match &self.source {
+            Source::Callback(callback) => match &self.retry {
+                Some(policy) => policy.run(|| callback(params)),
+                None => callback(params),
+            },
+            Source::Opaque(_) => Err(ResolverError::Opaque),
+        }
+    }
+
+    fn read(
+        &mut self,
+        attributes: &Attrs,
+        overrides: &Attrs,
+        stored: Option<&mut Value>,
+    ) -> ResultValue {
+        let params = self.effective(attributes, overrides);
+        if overrides.is_empty() {
+            if let Some(value) = self.hit(&params, stored.as_deref()) {
+                return Ok(value);
+            }
+        }
+        if overrides.is_empty() {
+            // Python persists declared parameters from normal reads. Removing
+            // a node override subsequently keeps the last effective input.
+            self.options.parameters = params.clone();
+        }
+        let mut value = self.load(&params)?;
+        if self.as_bag && stored.is_some() {
+            if let Some(bag) = convert_inline(&value).filter(|b| !b.is_empty()) {
+                value = Value::Bag(bag);
+            }
+        }
+        if overrides.is_empty() {
+            self.finalize(params, &value, stored);
+        }
+        Ok(value)
+    }
+
+    pub fn resolve(&mut self, overrides: &Attrs) -> ResultValue {
+        self.read(&Attrs::new(), overrides, None)
+    }
+
+    /// This is the resolver's own cache. Writable attached results live on their node.
+    pub fn private_cached_value(&self) -> Option<&Value> {
+        self.cached.as_deref()
+    }
+
+    fn change_attachment(&mut self) {
+        if !self.options.read_only {
+            self.reset();
+            self.cached = None;
+        }
+    }
+
+    /// Retain a valid foreign description verbatim. Signed data is never authenticated
+    /// or executed here. Unregistered descriptions remain transportable values.
+    pub fn from_wire_string(wire: &str) -> Result<Self, String> {
+        let payload = wire
+            .strip_prefix("::RSLV:")
+            .ok_or("missing resolver marker")?;
+        let b64url = |s: &str| {
+            s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        };
+        let mut parts = payload.split('.');
+        let signed = matches!((parts.next(),parts.next(),parts.next(),parts.next()), (Some(head), Some(body), Some(sig),None) if !head.is_empty() && !sig.is_empty()
+                              && b64url(head) && b64url(body) && b64url(sig));
+        if !signed {
+            let data: serde_json::Value =
+                serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            if !(data["resolver_module"].is_string()
+                && data["resolver_class"].is_string()
+                && data["kwargs"].is_object()
+                && (data["args"].is_null() || data["args"].is_array()))
+            {
+                return Err("invalid resolver description".into());
+            }
+        }
+        Ok(Self::new(
+            Source::Opaque(wire.into()),
+            ResolverOptions::default(),
+        ))
+    }
+
+    fn attach_description(&mut self, wire: String) {
+        self.wire = Some((wire, self.options.parameters.clone()));
+    }
+
+    pub fn to_wire_string(&self) -> Result<String, String> {
+        if let Some((wire, initial)) = &self.wire {
+            let mut desc: serde_json::Value =
+                serde_json::from_str(&wire["::RSLV:".len()..]).map_err(|e| e.to_string())?;
+            let mut changed = false;
+            let kwargs = desc["kwargs"]
+                .as_object_mut()
+                .ok_or("missing resolver kwargs")?;
+            for (name, input) in &self.options.parameters {
+                if initial.get(name) != Some(input) {
+                    kwargs.insert(name.clone(), json_parameter(input)?);
+                    changed = true;
+                }
+            }
+            return if changed {
+                Ok(format!("::RSLV:{desc}"))
+            } else {
+                Ok(wire.clone())
+            };
+        }
+        match &self.source {
+            Source::Opaque(s) => Ok(s.clone()),
+            _ => Err("unregistered callback cannot be serialized".into()),
+        }
+    }
+}
+
+fn json_parameter(input: &Value) -> Result<serde_json::Value, String> {
+    use serde_json::Value as Json;
+    match input {
+        Value::Scalar(value) => Ok(value.clone()),
+        Value::List(items) => items
+            .iter()
+            .map(json_parameter)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Json::Array),
+        Value::Object(attrs) => attrs
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), json_parameter(v)?)))
+            .collect::<Result<_, String>>()
+            .map(Json::Object),
+        _ => Err("resolver parameters must be JSON data".into()),
+    }
+}
+
+fn convert_inline(source: &Value) -> Option<Bag> {
+    fn add(target: &mut Bag, key: &str, v: &Value) -> Option<()> {
+        let value = match v {
+            Value::Object(_) => Value::Bag(convert_inline(v)?),
+            v => v.clone(),
+        };
+        target.set_item(key, value).ok()
+    }
+    let mut bag = Bag::new();
+    match source {
+        Value::Object(map) => {
+            for (k, v) in map {
+                add(&mut bag, k, v)?;
+            }
+        }
+        Value::List(items) => {
+            for (i, v) in items.iter().enumerate() {
+                add(&mut bag, &i.to_string(), v)?;
+            }
+        }
+        Value::Scalar(serde_json::Value::String(s)) => {
+            let s = s.trim();
+            if s.starts_with('<') {
+                return Bag::from_xml(s).ok();
+            }
+            if s.starts_with('{') || s.starts_with('[') {
+                return Bag::from_tytx(s).ok();
+            }
+            return None;
+        }
+        _ => return None,
+    }
+    Some(bag)
+}
+
+impl BagNode {
+    /// Replace the resolver independently of the node's static value.
+    pub fn set_resolver(&mut self, mut resolver: Option<Resolver>) -> Option<Resolver> {
+        if let Some(r) = &mut resolver {
+            r.change_attachment();
+        }
+        let mut old = std::mem::replace(&mut self.resolver, resolver);
+        if let Some(r) = &mut old {
+            r.change_attachment();
+        }
+        old
+    }
+
+    pub fn resolver(&self) -> Option<&Resolver> {
+        self.resolver.as_ref()
+    }
+    pub fn resolver_mut(&mut self) -> Option<&mut Resolver> {
+        self.resolver.as_mut()
+    }
+
+    pub fn resolve_value(&mut self, overrides: &Attrs) -> ResultValue {
+        match &mut self.resolver {
+            Some(r) => r.read(&self.attrs, overrides, Some(&mut self.value)),
+            None => Ok(self.value.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+impl BagNode {
+    pub(crate) fn with_resolved_value<T>(
+        &mut self,
+        read: impl FnOnce(&mut Value) -> Result<T, ResolverError>,
+    ) -> Result<T, ResolverError> {
+        let mut temporary;
+        let v = if let Some(resolver) = self.resolver.as_mut() {
+            temporary = resolver.read(&self.attrs, &Attrs::new(), Some(&mut self.value))?;
+            if !resolver.options.read_only {
+                &mut self.value
+            } else {
+                resolver.cached.as_deref_mut().unwrap_or(&mut temporary)
+            }
+        } else {
+            &mut self.value
+        };
+        read(v)
+    }
+
+    fn read_attributes(&mut self, query: &str) -> ResultValue {
+        fn get(attrs: &mut Attrs, name: &str) -> ResultValue {
+            match attrs.get_mut(name) {
+                Some(Value::Resolver(r)) => r.resolve(&Attrs::new()),
+                Some(v) => Ok(v.clone()),
+                None => Ok(Value::Scalar(serde_json::Value::Null)),
+            }
+        }
+        if query.is_empty() {
+            let keys: Vec<_> = self.attrs.keys().cloned().collect();
+            let attrs: Result<Attrs, _> = keys
+                .into_iter()
+                .map(|k| Ok((k.clone(), get(&mut self.attrs, &k)?)))
+                .collect();
+            return attrs.map(Value::Object);
+        }
+        let mut keys = query.split('&').peekable();
+        let first = keys.next().unwrap();
+        if keys.peek().is_none() {
+            return get(&mut self.attrs, first);
+        }
+        std::iter::once(first)
+            .chain(keys)
+            .map(|k| get(&mut self.attrs, k))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::List)
+    }
+
+    fn read_query(&mut self, query: Option<&str>, overrides: &Attrs) -> ResultValue {
+        let Some(query) = query else {
+            return self.resolve_value(overrides);
+        };
+        if !query.contains('=') {
+            return self.read_attributes(query);
+        }
+        if self.resolver.is_none() {
+            return Err(ResolverError::Query(
+                "cannot use kwargs syntax without resolver".into(),
+            ));
+        }
+        let mut params = overrides.clone();
+        for item in query.split('&') {
+            let (name, raw) = item
+                .split_once('=')
+                .ok_or_else(|| ResolverError::Query("mixed items with and without '='".into()))?;
+            let value =
+                crate::wire::decode_scalar(raw).map_err(|e| ResolverError::Query(e.to_string()))?;
+            params.insert(name.into(), value);
+        }
+        self.resolve_value(&params)
+    }
+}
+
+impl Bag {
+    /// Read a path, loading intermediate branch resolvers and attribute resolvers.
+    /// The final resolver receives overrides only for this read.
+    pub fn resolve_item_with(
+        &mut self,
+        path: &str,
+        overrides: &Attrs,
+    ) -> Result<Option<Value>, ResolverError> {
+        if path.is_empty() {
+            return Ok(Some(Value::Bag(self.clone())));
+        }
+        let (path, query) = path
+            .split_once('?')
+            .map_or((path, None), |(p, q)| (p, Some(q)));
+        self.resolve_segments(&crate::bag::split_path(path), query, overrides)
+    }
+
+    pub fn resolve_item(&mut self, path: &str) -> Result<Option<Value>, ResolverError> {
+        self.resolve_item_with(path, &Attrs::new())
+    }
+
+    fn resolve_segments(
+        &mut self,
+        segments: &[String],
+        query: Option<&str>,
+        overrides: &Attrs,
+    ) -> Result<Option<Value>, ResolverError> {
+        let Some((first, rest)) = segments.split_first() else {
+            return Ok(None);
+        };
+        let Some(index) = self.node_index(first) else {
+            return Ok(None);
+        };
+        let node = &mut self.nodes[index];
+        if rest.is_empty() {
+            return node.read_query(query, overrides).map(Some);
+        }
+        node.with_resolved_value(|v| match v {
+            Value::Bag(branch) => branch.resolve_segments(rest, query, overrides),
+            _ => Ok(None),
+        })
+    }
+}

@@ -1,0 +1,85 @@
+use genro_bag::{Bag, Value};
+#[test]
+fn python_document_root_and_repeated_xml_elements_keep_their_source_tags() {
+    let xml = "<root><item n=\"1\">A</item><item_1>B</item_1><item>C</item></root>";
+    let bag = Bag::from_xml(xml).unwrap();
+    let branch = bag.get_node("root").unwrap().value.as_bag().unwrap();
+    assert_eq!(
+        branch
+            .nodes()
+            .iter()
+            .map(|n| n.label.as_str())
+            .collect::<Vec<_>>(),
+        ["item", "item_1", "item_2"]
+    );
+    assert_eq!(branch.nodes()[2].xml_tag.as_deref(), Some("item"));
+    assert_eq!(bag.to_xml().unwrap(), xml);
+}
+#[test]
+fn legacy_envelope_distinguishes_typed_values_and_plain_empty_nodes() {
+    let bag = Bag::from_xml(
+        "<GenRoBag><n _T=\"L\" scale=\"2::L\">42</n><list _T=\"BAG\"/><text/></GenRoBag>",
+    )
+    .unwrap();
+    let n = bag.get_node("n").unwrap();
+    assert_eq!(n.value, 42.into());
+    assert_eq!(n.attrs["scale"], 2.into());
+    assert!(matches!(bag.get_node("list").unwrap().value, Value::Bag(_)));
+    assert_eq!(bag.get_node("text").unwrap().value, "".into());
+}
+
+#[test]
+#[ignore = "requires the reference Python and JavaScript checkouts"]
+fn compare_xml_with_python_and_js() {
+    use serde_json::json;
+    use std::process::Command;
+    let root = Bag::from_xml("<root><item n=\"1\">A</item><item_1>B</item_1><item>C</item></root>")
+        .unwrap();
+    let branch = root.get_node("root").unwrap().value.as_bag().unwrap();
+    let names = |b: &Bag| {
+        b.nodes()
+            .iter()
+            .map(|n| n.label.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rust =
+        json!({"keys":names(&root),"labels":names(branch),"fragment":branch.to_xml().unwrap()});
+    for (exe, script, expected) in [
+        (
+            std::env::var("GENRO_BAG_PYTHON").unwrap(),
+            "tests/interop/xml_reference.py",
+            rust.clone(),
+        ),
+        (
+            "node".into(),
+            "tests/interop/xml.mjs",
+            json!({"keys":names(branch),"labels":names(branch),"fragment":rust["fragment"]}),
+        ),
+    ] {
+        let run = Command::new(exe).arg(script).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let observed: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(observed, expected);
+    }
+}
+
+#[test]
+fn pretty_xml_respects_space_preserve_and_empty_tag_policy() {
+    use genro_bag::xml::XmlOptions;
+    let bag = Bag::from_xml(
+        "<root><group xml:space=\"preserve\"><a>x</a><b>y</b></group><empty/></root>",
+    )
+    .unwrap();
+    let xml = bag
+        .to_xml_with(&XmlOptions {
+            pretty: true,
+            doc_header: true,
+            self_closed_tags: Some(&[]),
+        })
+        .unwrap();
+    assert_eq!(xml,"<?xml version='1.0' encoding='UTF-8'?>\n<root>\n  <group xml:space=\"preserve\"><a>x</a><b>y</b></group>\n  <empty></empty>\n</root>");
+}
