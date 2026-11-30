@@ -3,7 +3,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn number(n: u32) -> Value {
-    Value::Scalar(json!(n))
+    Value::from(json!(n))
 }
 fn node(value: Value) -> BagNode {
     BagNode::new("value", value)
@@ -73,17 +73,14 @@ fn ttl_expires_only_after_boundary_and_null_can_be_cached() {
             cache: CachePolicy::Ttl(Duration::from_secs(1)),
             ..Default::default()
         },
-        |_| Ok(Value::Scalar(serde_json::Value::Null)),
+        |_| Ok(Value::default()),
     );
     assert!(r.expired());
     r.resolve(&Attrs::new()).unwrap();
     let then = r.last_load.as_ref().unwrap().0;
     assert!(!r.expired_at(then + Duration::from_secs(1)));
     assert!(r.expired_at(then + Duration::from_millis(1001)));
-    assert_eq!(
-        r.private_cached_value(),
-        Some(&Value::Scalar(serde_json::Value::Null))
-    );
+    assert_eq!(r.private_cached_value(), Some(&Value::default()));
     assert_eq!(
         CachePolicy::from_seconds(-0.5).unwrap(),
         CachePolicy::Forever
@@ -297,7 +294,7 @@ fn native_uuid_and_environment_load_only_after_explicit_class_registration() {
     registry.register_uuid().unwrap();
     let mut decoded = registry.decode(&desc).unwrap();
     for r in [&mut uuid, &mut decoded] {
-        let Value::Scalar(serde_json::Value::String(s)) = r.resolve(&Attrs::new()).unwrap() else {
+        let Value::Scalar(genro_tytx::Value::Str(s)) = r.resolve(&Attrs::new()).unwrap() else {
             panic!("uuid string")
         };
         assert_eq!(uuid::Uuid::parse_str(&s).unwrap().get_version_num(), 1);

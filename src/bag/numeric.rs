@@ -1,5 +1,6 @@
 //! Preserve integer and decimal arithmetic when reducing Bag columns.
 use super::*;
+use genro_tytx::Value as TytxValue;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -146,26 +147,19 @@ enum Number {
 
 impl Number {
     fn parse(value: &Value) -> Result<Option<Self>, BagError> {
+        let Value::Scalar(value) = value else {
+            return Ok(None);
+        };
         Ok(Some(match value {
-            Value::Scalar(Json::Bool(b)) => Self::Int(BigInt::from(u8::from(*b))),
-            Value::Scalar(Json::Number(n)) if n.is_i64() => {
-                Self::Int(BigInt::from(n.as_i64().unwrap()))
-            }
-            Value::Scalar(Json::Number(n)) if n.is_u64() => {
-                Self::Int(BigInt::from(n.as_u64().unwrap()))
-            }
-            Value::Scalar(Json::Number(n)) => Self::Real(n.as_f64().ok_or_else(unsupported)?),
-            Value::Typed { text, dtype } if dtype == "R" => {
-                let raw = text.parse::<f64>().map_err(|_| unsupported())?;
+            TytxValue::Bool(b) => Self::Int(BigInt::from(u8::from(*b))),
+            TytxValue::Int(i) => Self::Int(BigInt::from(*i)),
+            TytxValue::Float(raw) => {
                 if !raw.is_finite() {
                     return Err(BagError::Query("nonfinite real number".into()));
                 }
-                Self::Real(raw)
+                Self::Real(*raw)
             }
-            Value::Typed { text, dtype } if dtype == "L" => {
-                Self::Int(text.parse().map_err(|_| unsupported())?)
-            }
-            Value::Typed { text, dtype } if dtype == "N" => Self::Decimal(Decimal::new(text)?),
+            TytxValue::Decimal(_) => Self::Decimal(Decimal::new(&value.to_string())?),
             _ => return Ok(None),
         }))
     }
@@ -191,24 +185,17 @@ impl Number {
     }
     fn value(self) -> Result<Value, BagError> {
         Ok(match self {
-            Self::Int(i) => {
-                if let Some(i) = i.to_i64() {
-                    i.into()
-                } else if let Some(i) = i.to_u64() {
-                    i.into()
-                } else {
-                    Value::Typed {
-                        text: i.to_string(),
-                        dtype: "L".into(),
-                    }
-                }
-            }
+            // genro-tytx holds an int in an i64. Python int has no size limit.
+            Self::Int(i) => i
+                .to_i64()
+                .ok_or_else(|| BagError::Query("integer result exceeds the i64 range".into()))?
+                .into(),
             Self::Real(v) if v.is_finite() => v.into(),
             Self::Real(_) => return Err(BagError::Query("nonfinite numeric result".into())),
-            Self::Decimal(d) => Value::Typed {
-                text: d.text(),
-                dtype: "N".into(),
-            },
+            Self::Decimal(d) => Value::Scalar(TytxValue::Decimal(
+                genro_tytx::pystd::decimal_new(&d.text())
+                    .map_err(|e| BagError::Query(e.to_string()))?,
+            )),
         })
     }
 }
@@ -226,7 +213,7 @@ impl SortKey {
         if let Some(n) = Number::parse(&value)? {
             return Ok(Self::Number(n.exact()));
         }
-        if let Value::Scalar(Json::String(s)) = value {
+        if let Value::Scalar(TytxValue::Str(s)) = value {
             return Ok(Self::Text(if lower { s.to_lowercase() } else { s }));
         }
         Err(BagError::Query("unsupported sort value".into()))
@@ -261,7 +248,7 @@ impl Bag {
                 match row.pop() {
                     Some(QueryCell::Value(v))
                         if v.is_null()
-                            || matches!(v.as_ref(),Value::Scalar(Json::String(s)) if s.is_empty()) =>
+                            || matches!(v.as_ref(),Value::Scalar(TytxValue::Str(s)) if s.is_empty()) =>
                     {
                         missing = true
                     }

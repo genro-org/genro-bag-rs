@@ -3,31 +3,72 @@ use crate::events::Listeners;
 use crate::resolver::Resolver;
 use indexmap::IndexMap;
 use serde_json::Value as Json;
+use std::sync::Arc;
 
 pub type Attrs = IndexMap<String, Value>;
 
+/// A node value or an attribute value.
+///
+/// Python stores any object. Rust splits that object in five variants:
+///
+/// - `Scalar` holds every value that genro-tytx knows and that is not a
+///   container: None, bool, int, float, str, Decimal, date, datetime, time,
+///   bytes and the other registered types. A `Scalar` never holds a list, a
+///   dict or a Bag.
+/// - `Bag`, `List` and `Object` are the containers. They hold Bag values
+///   directly, so that a nested Bag stays owned and mutable.
+/// - `Resolver` carries a resolver to `set_item` and to an attribute.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    Scalar(Json),
+    Scalar(genro_tytx::Value),
     Bag(Bag),
     List(Vec<Value>),
     Object(Attrs),
-    Typed { text: String, dtype: String },
     Resolver(Resolver),
 }
 impl Default for Value {
     fn default() -> Self {
-        Self::Scalar(Json::Null)
+        Self::Scalar(genro_tytx::Value::Null)
     }
 }
+/// Python needs no conversion: genro_tytx gives Python values. A decoded Bag
+/// arrives as a genro-tytx custom value and becomes `Value::Bag`.
+impl From<genro_tytx::Value> for Value {
+    fn from(value: genro_tytx::Value) -> Self {
+        match value {
+            genro_tytx::Value::List(items) => {
+                Self::List(items.into_iter().map(Self::from).collect())
+            }
+            genro_tytx::Value::Dict(map) => {
+                Self::Object(map.into_iter().map(|(k, v)| (k, v.into())).collect())
+            }
+            genro_tytx::Value::Custom(key, object) => match object.downcast::<Bag>() {
+                Ok(bag) => Self::Bag(Arc::unwrap_or_clone(bag)),
+                Err(object) => Self::Scalar(genro_tytx::Value::Custom(key, object)),
+            },
+            scalar => Self::Scalar(scalar),
+        }
+    }
+}
+/// A JSON value as Bag data. A JSON integer above the i64 range becomes a
+/// float: genro-tytx holds an int in an i64.
 impl From<Json> for Value {
     fn from(value: Json) -> Self {
         match value {
+            Json::Null => Self::default(),
+            Json::Bool(b) => b.into(),
+            Json::Number(n) => match n.as_i64() {
+                Some(i) => i.into(),
+                None => n
+                    .as_f64()
+                    .expect("a JSON number is an i64, u64 or f64")
+                    .into(),
+            },
+            Json::String(s) => s.into(),
             Json::Array(items) => Self::List(items.into_iter().map(Self::from).collect()),
             Json::Object(map) => {
                 Self::Object(map.into_iter().map(|(k, v)| (k, v.into())).collect())
             }
-            scalar => Self::Scalar(scalar),
         }
     }
 }
@@ -48,26 +89,36 @@ impl From<Vec<Value>> for Value {
 }
 macro_rules! from_scalar {
     ($($ty:ty),+) => { $(impl From<$ty> for Value {
-        fn from(value: $ty) -> Self { Self::Scalar(Json::from(value)) }
+        fn from(value: $ty) -> Self { Self::Scalar(genro_tytx::Value::from(value)) }
     })+ };
 }
-from_scalar!(&str, String, bool, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
-// serde_json maps nonfinite floats to null. Preserve their distinct type even
-// when an operation (such as finite decimal aggregation) cannot consume it.
-impl From<f64> for Value {
-    fn from(value: f64) -> Self {
-        match serde_json::Number::from_f64(value) {
-            Some(number) => Value::Scalar(Json::Number(number)),
-            None => Value::Typed {
-                text: value.to_string(),
-                dtype: "R".into(),
-            },
-        }
-    }
+from_scalar!(&str, String, bool, i64, f64);
+macro_rules! from_int {
+    ($($ty:ty),+) => { $(impl From<$ty> for Value {
+        fn from(value: $ty) -> Self { Self::from(i64::from(value)) }
+    })+ };
 }
+from_int!(i8, u8, i16, u16, i32, u32);
+// An integer above the i64 range becomes a float, as in From<Json>.
+macro_rules! from_wide_int {
+    ($($ty:ty),+) => { $(impl From<$ty> for Value {
+        fn from(value: $ty) -> Self {
+            match i64::try_from(value) {
+                Ok(i) => Self::from(i),
+                Err(_) => Self::from(value as f64),
+            }
+        }
+    })+ };
+}
+from_wide_int!(u64, isize, usize);
 impl From<f32> for Value {
     fn from(value: f32) -> Self {
         Value::from(f64::from(value))
+    }
+}
+impl From<Vec<u8>> for Value {
+    fn from(value: Vec<u8>) -> Self {
+        Self::Scalar(genro_tytx::Value::Bytes(value))
     }
 }
 impl Value {
@@ -85,8 +136,16 @@ impl Value {
             None
         }
     }
+    /// The text of a str value.
+    pub fn as_str(&self) -> Option<&str> {
+        if let Self::Scalar(genro_tytx::Value::Str(s)) = self {
+            Some(s)
+        } else {
+            None
+        }
+    }
     pub fn is_null(&self) -> bool {
-        matches!(self, Self::Scalar(Json::Null))
+        matches!(self, Self::Scalar(genro_tytx::Value::Null))
     }
 }
 
@@ -121,7 +180,7 @@ impl BagNode {
 pub struct Bag {
     pub(crate) nodes: Vec<BagNode>,
     pub(crate) listeners: Listeners,
-    pub(crate) wire_class: crate::wire::BagClass,
+    pub(crate) wire_class: crate::subtype_wire::BagClass,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -203,6 +262,10 @@ impl Default for WriteOptions<'_> {
 impl Bag {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Python `type(bag)`: the class of this Bag on the TYTX wire.
+    pub fn wire_class(&self) -> &crate::subtype_wire::BagClass {
+        &self.wire_class
     }
     pub fn from_nodes(nodes: Vec<BagNode>) -> Self {
         let mut ordered = IndexMap::with_capacity(nodes.len());
@@ -639,3 +702,5 @@ mod query;
 pub use query::{QueryCell, QueryOptions};
 
 mod numeric;
+mod parse;
+mod serialize;

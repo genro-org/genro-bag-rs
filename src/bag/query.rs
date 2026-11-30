@@ -103,8 +103,8 @@ impl Bag {
                 let matches = match (value, attr) {
                     (None, _) => true,
                     (
-                        Some(Value::Scalar(Json::String(expected))),
-                        Value::Scalar(Json::String(actual)),
+                        Some(Value::Scalar(genro_tytx::Value::Str(expected))),
+                        Value::Scalar(genro_tytx::Value::Str(actual)),
                     ) if case_insensitive => actual.to_lowercase() == expected.to_lowercase(),
                     (Some(expected), actual) => expected == actual,
                 };

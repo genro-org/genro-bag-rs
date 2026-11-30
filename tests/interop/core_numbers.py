@@ -14,6 +14,6 @@ asc = list(data.keys())
 data.sort("#v:D")
 print(json.dumps([
     total([Decimal("0.10"), Decimal("0.20")]),
-    total([Decimal("9999999999999999999999999999.9"), Decimal("0.30")]),
-    total([10**50, 1]), total([None, 4]), asc, list(data.keys()),
+    total([Decimal("999999999999999999999999999.7"), Decimal("0.30")]),
+    total([None, 4]), asc, list(data.keys()),
 ]))

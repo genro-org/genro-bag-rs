@@ -361,7 +361,16 @@ impl Resolver {
 fn json_parameter(input: &Value) -> Result<serde_json::Value, String> {
     use serde_json::Value as Json;
     match input {
-        Value::Scalar(value) => Ok(value.clone()),
+        Value::Scalar(value) => match value {
+            genro_tytx::Value::Null => Ok(Json::Null),
+            genro_tytx::Value::Bool(b) => Ok(Json::Bool(*b)),
+            genro_tytx::Value::Int(i) => Ok(Json::from(*i)),
+            genro_tytx::Value::Float(f) => serde_json::Number::from_f64(*f)
+                .map(Json::Number)
+                .ok_or_else(|| "resolver parameters must be JSON data".into()),
+            genro_tytx::Value::Str(s) => Ok(Json::String(s.clone())),
+            _ => Err("resolver parameters must be JSON data".into()),
+        },
         Value::List(items) => items
             .iter()
             .map(json_parameter)
@@ -396,13 +405,19 @@ fn convert_inline(source: &Value) -> Option<Bag> {
                 add(&mut bag, &i.to_string(), v)?;
             }
         }
-        Value::Scalar(serde_json::Value::String(s)) => {
+        Value::Scalar(genro_tytx::Value::Str(s)) => {
             let s = s.trim();
             if s.starts_with('<') {
                 return Bag::from_xml(s).ok();
             }
             if s.starts_with('{') || s.starts_with('[') {
-                return Bag::from_tytx(s).ok();
+                return Bag::from_tytx(
+                    &crate::bag_registry(),
+                    &genro_tytx::Encoded::Str(s.to_owned()),
+                    genro_tytx::Transport::Json,
+                    true,
+                )
+                .ok();
             }
             return None;
         }
@@ -461,56 +476,65 @@ impl BagNode {
         read(v)
     }
 
-    fn read_attributes(&mut self, query: &str) -> ResultValue {
-        fn get(attrs: &mut Attrs, name: &str) -> ResultValue {
-            match attrs.get_mut(name) {
+    /// The list branch of Python `get_value(_query_string=...)`: `?a`, `?a&b`
+    /// or a bare `?` (empty list: all attributes).
+    fn read_attributes(&mut self, parsed_qs: &[Value]) -> ResultValue {
+        fn get(attrs: &mut Attrs, name: &Value) -> ResultValue {
+            // Python looks up the decoded item: an item that is not a str
+            // matches no attribute.
+            match name.as_str().and_then(|name| attrs.get_mut(name)) {
                 Some(Value::Resolver(r)) => r.resolve(&Attrs::new()),
                 Some(v) => Ok(v.clone()),
-                None => Ok(Value::Scalar(serde_json::Value::Null)),
+                None => Ok(Value::default()),
             }
         }
-        if query.is_empty() {
-            let keys: Vec<_> = self.attrs.keys().cloned().collect();
-            let attrs: Result<Attrs, _> = keys
-                .into_iter()
-                .map(|k| Ok((k.clone(), get(&mut self.attrs, &k)?)))
-                .collect();
-            return attrs.map(Value::Object);
+        let keys: Vec<Value> = if parsed_qs.is_empty() {
+            self.attrs.keys().map(|k| Value::from(k.as_str())).collect()
+        } else {
+            parsed_qs.to_vec()
+        };
+        let mut resolved = Vec::with_capacity(keys.len());
+        for k in &keys {
+            resolved.push(get(&mut self.attrs, k)?);
         }
-        let mut keys = query.split('&').peekable();
-        let first = keys.next().unwrap();
-        if keys.peek().is_none() {
-            return get(&mut self.attrs, first);
+        if parsed_qs.is_empty() {
+            // bare '?' -> dict
+            return Ok(Value::Object(
+                keys.iter()
+                    .map(|k| k.as_str().unwrap_or_default().to_owned())
+                    .zip(resolved)
+                    .collect(),
+            ));
         }
-        std::iter::once(first)
-            .chain(keys)
-            .map(|k| get(&mut self.attrs, k))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::List)
+        if keys.len() == 1 {
+            // ?a -> scalar
+            return Ok(resolved.remove(0));
+        }
+        // ?a&b -> tuple
+        Ok(Value::List(resolved))
     }
 
     fn read_query(&mut self, query: Option<&str>, overrides: &Attrs) -> ResultValue {
         let Some(query) = query else {
             return self.resolve_value(overrides);
         };
-        if !query.contains('=') {
-            return self.read_attributes(query);
+        let parsed_qs =
+            crate::tytx_decode_text(&format!("{query}::QS")).map_err(ResolverError::Query)?;
+        match parsed_qs {
+            Value::List(parsed_qs) => self.read_attributes(&parsed_qs),
+            Value::Object(parsed_qs) => {
+                // Dict -> kwargs for resolver
+                if self.resolver.is_none() {
+                    return Err(ResolverError::Query(
+                        "cannot use kwargs syntax without resolver".into(),
+                    ));
+                }
+                let mut params = overrides.clone();
+                params.extend(parsed_qs);
+                self.resolve_value(&params)
+            }
+            _ => unreachable!("from_qs gives a list or a dict"),
         }
-        if self.resolver.is_none() {
-            return Err(ResolverError::Query(
-                "cannot use kwargs syntax without resolver".into(),
-            ));
-        }
-        let mut params = overrides.clone();
-        for item in query.split('&') {
-            let (name, raw) = item
-                .split_once('=')
-                .ok_or_else(|| ResolverError::Query("mixed items with and without '='".into()))?;
-            let value =
-                crate::wire::decode_scalar(raw).map_err(|e| ResolverError::Query(e.to_string()))?;
-            params.insert(name.into(), value);
-        }
-        self.resolve_value(&params)
     }
 }
 

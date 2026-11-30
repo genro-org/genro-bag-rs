@@ -1,6 +1,18 @@
 use genro_bag::{Attrs, Bag, BagNode, QueryCell, QueryOptions, Value, WriteOptions};
 use serde_json::json;
 
+/// The JSON value of a native TYTX value, for the traces that compare JSON.
+fn json_of(value: &genro_bag::genro_tytx::Value) -> serde_json::Value {
+    serde_json::from_slice(&genro_bag::genro_tytx::json_dumps(value).unwrap()).unwrap()
+}
+
+/// A Decimal value. genro-tytx holds it in a rust_decimal.
+fn decimal(text: &str) -> Value {
+    Value::Scalar(genro_bag::genro_tytx::Value::Decimal(
+        genro_bag::genro_tytx::pystd::decimal_new(text).unwrap(),
+    ))
+}
+
 #[test]
 fn nested_selectors_preserve_types_and_autopromote_scalars() {
     let mut b = Bag::new();
@@ -177,7 +189,7 @@ fn core_path_and_query_trace_matches_python_and_javascript() {
     let popped = b.pop("rows.b.count").unwrap();
     fn native(v: Value) -> serde_json::Value {
         match v {
-            Value::Scalar(j) => j,
+            Value::Scalar(j) => json_of(&j),
             Value::List(items) => serde_json::Value::Array(items.into_iter().map(native).collect()),
             _ => panic!("unexpected non-scalar/list in trace"),
         }
@@ -245,20 +257,19 @@ fn stable_sort_and_strict_sums_keep_nulls_and_decimal_precision() {
     assert!(b.sum("#a.score", true).unwrap().is_null());
     b.set_item("n2?score", "invalid").unwrap();
     assert!(b.sum("#a.score", true).is_err());
-    let decimal = |s: &str| Value::Typed {
-        text: s.into(),
-        dtype: "N".into(),
-    };
     let mut b = Bag::new();
     b.set_item("x", decimal("0.10")).unwrap();
     b.set_item("y", decimal("0.20")).unwrap();
     assert_eq!(b.sum("#v", true).unwrap(), decimal("0.30"));
-    b.set_item("big", decimal("9999999999999999999999999999.9"))
+    // The sum keeps Python's default context: 28 significant digits.
+    b.set_item("big", decimal("999999999999999999999999999.7"))
         .unwrap();
     assert_eq!(
         b.sum("#v", true).unwrap(),
-        decimal("1.000000000000000000000000000E+28")
+        decimal("1000000000000000000000000000")
     );
+    // A rust_decimal holds at most 28 digits. Python Decimal holds more.
+    assert!(genro_bag::genro_tytx::pystd::decimal_new("9999999999999999999999999999.9").is_err());
 }
 
 #[test]
@@ -305,21 +316,12 @@ fn traversal_is_static_and_dynamic_leaves_read_each_uncached_node_once() {
 #[test]
 #[ignore = "requires the reference Python checkout"]
 fn numeric_reductions_and_sort_trace_matches_python() {
-    let decimal = |s: &str| Value::Typed {
-        text: s.into(),
-        dtype: "N".into(),
-    };
     let mut results = Vec::new();
+    // genro-tytx holds an int in an i64 and a Decimal in 28 digits: the
+    // values beyond these limits have no Rust counterpart.
     for vals in [
         vec![decimal("0.10"), decimal("0.20")],
-        vec![decimal("9999999999999999999999999999.9"), decimal("0.30")],
-        vec![
-            Value::Typed {
-                text: format!("1{}", "0".repeat(50)),
-                dtype: "L".into(),
-            },
-            1.into(),
-        ],
+        vec![decimal("999999999999999999999999999.7"), decimal("0.30")],
         vec![Value::default(), 4.into()],
     ] {
         let b = Bag::from_nodes(
@@ -330,7 +332,7 @@ fn numeric_reductions_and_sort_trace_matches_python() {
         );
         let v = b.sum("#v", true).unwrap();
         results.push(match v {
-            Value::Typed { text, .. } => json!(text),
+            Value::Scalar(v @ genro_bag::genro_tytx::Value::Decimal(_)) => json!(v.to_string()),
             v if v.is_null() => json!("None"),
             _ => panic!("unexpected result"),
         });
@@ -370,23 +372,13 @@ fn nonfinite_and_unrepresentable_aggregates_fail_without_losing_values() {
     b.set_item("x", f64::MAX).unwrap();
     b.set_item("y", f64::MAX).unwrap();
     assert!(b.sum("#v", true).is_err());
-    b.set_item(
-        "x",
-        Value::Typed {
-            text: "1e2147483647".into(),
-            dtype: "N".into(),
-        },
-    )
-    .unwrap();
     b.pop("y");
-    assert!(b.sum("#v", true).is_err());
-    b.set_item(
-        "x",
-        Value::Typed {
-            text: "1e-2147483648".into(),
-            dtype: "N".into(),
-        },
-    )
-    .unwrap();
+    // Python accepts these exponents. A rust_decimal cannot hold them.
+    for text in ["1e2147483647", "1e-2147483648"] {
+        assert!(genro_bag::genro_tytx::pystd::decimal_new(text).is_err());
+    }
+    b.set_item("x", decimal("1E-28")).unwrap();
+    b.set_item("y", decimal("79228162514264337593543950335"))
+        .unwrap();
     assert!(b.sum("#v", true).is_err());
 }

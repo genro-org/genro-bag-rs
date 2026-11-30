@@ -1,6 +1,11 @@
 use genro_bag::resolver::{CachePolicy, Resolver, ResolverOptions};
 use genro_bag::{Attrs, Bag, BagNode, Value};
 use serde_json::{json, Value as Json};
+
+/// The JSON value of a native TYTX value, for the traces that compare JSON.
+fn json_of(value: &genro_bag::genro_tytx::Value) -> Json {
+    serde_json::from_slice(&genro_bag::genro_tytx::json_dumps(value).unwrap()).unwrap()
+}
 use std::sync::{Arc, Mutex};
 
 fn trace(read_only: bool) -> Json {
@@ -16,7 +21,7 @@ fn trace(read_only: bool) -> Json {
             let Value::Scalar(n) = &kw["n"] else {
                 panic!("expected a JSON integer");
             };
-            recorded.lock().unwrap().push(n.clone());
+            recorded.lock().unwrap().push(json_of(n));
             Ok(kw["n"].clone())
         },
     );
@@ -47,7 +52,7 @@ fn trace(read_only: bool) -> Json {
         .into_iter()
         .map(|v| {
             if let Value::Scalar(s) = v {
-                s
+                json_of(&s)
             } else {
                 panic!("expected scalar")
             }
@@ -145,7 +150,7 @@ fn base_resolver_uses_python_readonly_default_where_js_differs() {
     let Value::Scalar(static_value) = n.value else {
         unreachable!()
     };
-    let rust = json!([dynamic, static_value]);
+    let rust = json!([json_of(&dynamic), json_of(&static_value)]);
     let py = std::env::var("GENRO_BAG_PYTHON").expect("set GENRO_BAG_PYTHON");
     let js = std::env::var("GENRO_BAG_JS").expect("set GENRO_BAG_JS");
     for (program, args, expected) in [
@@ -180,15 +185,21 @@ fn native_uuid_versions_and_cache_match_python() {
     let mut rust = vec![];
     for v in [UuidVersion::V4, UuidVersion::V1] {
         let mut r = Resolver::uuid(v);
-        let Value::Scalar(Json::String(first)) = r.resolve(&Attrs::new()).unwrap() else {
+        let Value::Scalar(genro_bag::genro_tytx::Value::Str(first)) =
+            r.resolve(&Attrs::new()).unwrap()
+        else {
             panic!("UUID")
         };
         let parsed = uuid::Uuid::parse_str(&first).unwrap();
-        let Value::Scalar(Json::String(second)) = r.resolve(&Attrs::new()).unwrap() else {
+        let Value::Scalar(genro_bag::genro_tytx::Value::Str(second)) =
+            r.resolve(&Attrs::new()).unwrap()
+        else {
             panic!("UUID")
         };
         r.reset();
-        let Value::Scalar(Json::String(third)) = r.resolve(&Attrs::new()).unwrap() else {
+        let Value::Scalar(genro_bag::genro_tytx::Value::Str(third)) =
+            r.resolve(&Attrs::new()).unwrap()
+        else {
             panic!("UUID")
         };
         rust.push(json!([

@@ -12,6 +12,8 @@ categories = ["data-structures", "encoding"]
 exclude = [".github/", "tests/interop/", "AGENTS.md"]
 
 [dependencies]
+genro-tytx = { version = "0.1", path = "../genro-tytx-rs" }
+rmp = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 indexmap = "2"

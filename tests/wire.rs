@@ -1,65 +1,112 @@
-use genro_bag::{Bag, BagNode, Value};
-use serde_json::json;
+use genro_bag::genro_tytx::{
+    from_tytx, register_subtype, to_tytx, Encoded, Registry, Transport, Value as TytxValue,
+};
+use genro_bag::{register_bag, register_bag_type, Bag, BagClass, BagNode, Value};
 use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio},
 };
 
+/// The registry that Python has after `import genro_bag`.
+fn registry() -> Registry {
+    let mut registry = Registry::default();
+    register_bag(&mut registry).unwrap();
+    registry
+}
+
+fn read(registry: &Registry, text: &str) -> Result<Bag, String> {
+    Bag::from_tytx(registry, &Encoded::from(text), Transport::Json, true)
+}
+
+fn write(registry: &Registry, bag: &Bag, compact: bool) -> String {
+    bag.to_tytx(registry, Transport::Json, compact)
+        .unwrap()
+        .cast_str()
+}
+
+fn read_msgpack(registry: &Registry, bytes: &[u8]) -> Result<Bag, String> {
+    Bag::from_tytx(registry, &Encoded::from(bytes), Transport::Msgpack, true)
+}
+
+fn write_msgpack(registry: &Registry, bag: &Bag, compact: bool) -> Vec<u8> {
+    match bag.to_tytx(registry, Transport::Msgpack, compact).unwrap() {
+        Encoded::Bytes(bytes) => bytes,
+        Encoded::Str(_) => panic!("msgpack gives bytes"),
+    }
+}
+
 #[test]
 fn typed_rows_literals_duplicate_branches_and_compact_references() {
     let source = r#"{"rows":[[[],"a.b::D::T","group","::X",{}],[["a.b::D::T"],"v",null,"::X::T",{}],[[],"a.b::D::T",null,"::X",{}],[["a.b::D::T"],"v",null,"12.00::N",{"literal":"::D::T","list":[true,2,{"v":"2024-01-20::D"}]}],[[],"nothing",null,"::NN",{}]]}::JS::X"#;
-    let bag = Bag::from_tytx(source).unwrap();
+    let registry = registry();
+    let bag = read(&registry, source).unwrap();
     let expected = r#"{"rows":[[[],"a.b::D::T",null,"::X",{}],[["a.b::D::T"],"v",null,"12.00::N",{"literal":"::D::T","list":[true,2,{"v":"2024-01-20::D"}]}],[[],"nothing",null,"::NN",{}]]}::JS::X"#;
-    assert_eq!(bag.to_tytx().unwrap(), expected);
-    let compact = bag.to_tytx_compact().unwrap();
+    assert_eq!(write(&registry, &bag, false), expected);
+    let compact = write(&registry, &bag, true);
     assert!(compact.contains(r#""paths":{"0":["a.b::D::T"]}"#));
-    assert_eq!(Bag::from_tytx(&compact).unwrap(), bag);
+    assert_eq!(read(&registry, &compact).unwrap(), bag);
     for compact in [false, true] {
         assert_eq!(
-            Bag::from_tytx_msgpack(&bag.to_tytx_msgpack(compact).unwrap()).unwrap(),
+            read_msgpack(&registry, &write_msgpack(&registry, &bag, compact)).unwrap(),
             bag
         );
     }
 }
 
 #[test]
-fn envelope_fields_round_trip_through_the_bag_codec() {
+fn bag_in_a_plain_container_travels_through_the_registry() {
+    // Python: to_tytx({"amount": Decimal("37.50"), "values": [bag, "3"]}).
+    let registry = registry();
     let mut record = Bag::new();
     record.set_item("literal", "3::L").unwrap();
-    let bag = Value::Bag(record);
-    let fields = json!({"amount":"37.50::N","values":[bag.to_wire_value().unwrap(), "3::L::T"]});
-    let decoded = Value::from_wire_value(&fields).unwrap();
-    assert_eq!(decoded.to_wire_value().unwrap(), fields);
-    let Value::Object(attrs) = decoded else {
-        panic!("expected named fields")
-    };
-    assert_eq!(attrs["values"], Value::List(vec![bag, Value::from("3::L")]));
-    assert_eq!(
-        attrs["amount"],
-        Value::Typed {
-            text: "37.50".into(),
-            dtype: "N".into()
-        }
+    let amount = TytxValue::Decimal(genro_bag::genro_tytx::pystd::decimal_new("37.50").unwrap());
+    let fields = Value::Object(
+        [
+            ("amount".to_owned(), Value::Scalar(amount)),
+            (
+                "values".to_owned(),
+                Value::List(vec![Value::Bag(record), Value::from("3")]),
+            ),
+        ]
+        .into(),
     );
+    let encoded = to_tytx(
+        &registry,
+        &fields.tytx_value(&registry).unwrap(),
+        None,
+        false,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        encoded,
+        Encoded::from(
+            r#"{"amount":"37.50::N","values":["{\"rows\":[[[],\"literal\",null,\"3::L::T\",{}]]}::X","3"]}::JS"#
+        )
+    );
+    let decoded = Value::from(from_tytx(&registry, Some(&encoded), None).unwrap());
+    assert_eq!(decoded, fields);
 }
 
 #[test]
 fn rejects_unknown_parent_subtype_and_incorrect_envelope() {
+    let registry = registry();
     for input in [
         r#"{"rows":[[["absent"],"v",null,1,{}]]}::X"#,
         r#"{"rows":[[4,"v",null,1,{}]],"paths":{}}::X"#,
         r#"{"rows":[[[],"v",null,1]]}::X"#,
         r#"{"rows":[],"__cls":"Special"}::X"#,
     ] {
-        assert!(Bag::from_tytx(input).is_err(), "{input}");
+        assert!(read(&registry, input).is_err(), "{input}");
     }
     for bytes in [
         &[0xc7, 2, 4, b'X', b':', 0][..],
         &[0xc8, 0][..],
         &[0xd5, 5, b'X', b':'][..],
     ] {
-        assert!(Bag::from_tytx_msgpack(bytes).is_err());
+        assert!(read_msgpack(&registry, bytes).is_err());
     }
 }
 
@@ -98,24 +145,23 @@ fn python_rust_javascript_rust_python() {
                     .args([action, transport, &flag]);
                 cmd
             };
+            let registry = registry();
             let read = |bytes: Vec<u8>| {
                 if transport == "json" {
-                    Bag::from_tytx(std::str::from_utf8(&bytes).unwrap())
+                    read(&registry, std::str::from_utf8(&bytes).unwrap())
                 } else {
-                    Bag::from_tytx_msgpack(&bytes)
+                    read_msgpack(&registry, &bytes)
                 }
             };
-            let write = |b: &Bag| {
+            let write = |b: &Bag| -> Result<Vec<u8>, String> {
                 if transport == "msgpack" {
-                    b.to_tytx_msgpack(compact)
-                } else if compact {
-                    b.to_tytx_compact().map(String::into_bytes)
+                    Ok(write_msgpack(&registry, b, compact))
                 } else {
-                    b.to_tytx().map(String::into_bytes)
+                    Ok(write(&registry, b, compact).into_bytes())
                 }
             };
             let mut bag = read(run(py("produce"), &[])).unwrap();
-            bag.append_node(BagNode::new("rust", Value::Scalar(json!("from Rust::T"))));
+            bag.append_node(BagNode::new("rust", "from Rust::T"));
             let mut node = Command::new("node");
             node.arg(scripts.join("tytx.mjs"))
                 .args([&js, transport, &flag]);
@@ -127,27 +173,29 @@ fn python_rust_javascript_rust_python() {
 
 #[test]
 fn generic_tytx_is_data_not_a_flattened_bag() {
+    let registry = registry();
     let data = r#"{"rows":[{"label":"person","value":"2024-01-01::D"}],"root":true}::JS"#;
-    let recursive = Bag::from_tytx(data).unwrap();
+    let recursive = read(&registry, data).unwrap();
     assert_eq!(
         recursive.get_item_static("rows.r_00.label"),
-        Some(Value::Scalar(json!("person")))
+        Some(Value::from("person"))
     );
-    let shallow = Bag::from_tytx_with_options(data, false).unwrap();
+    let shallow = Bag::from_tytx(&registry, &Encoded::from(data), Transport::Json, false).unwrap();
     assert!(matches!(
         shallow.get_item_static("rows"),
         Some(Value::List(_))
     ));
     for scalar in ["null", "0", "false", "42::N"] {
-        assert!(Bag::from_tytx(scalar).is_err());
+        assert!(read(&registry, scalar).is_err());
     }
 }
 
 #[test]
 fn replaced_branch_ids_are_never_rebound_to_new_content() {
     let input = r#"{"rows":[[[],"a",null,"::X",{}],[["a"],"b",null,"::X",{}],[[],"a",null,"::X",{}],[["a","b"],"v",null,42,{}]]}::X"#;
+    let registry = registry();
     assert_eq!(
-        Bag::from_tytx(input).unwrap().to_tytx().unwrap(),
+        write(&registry, &read(&registry, input).unwrap(), false),
         r#"{"rows":[[[],"a",null,"::X",{}]]}::X"#
     );
 }
@@ -170,8 +218,9 @@ fn duplicate_tytx_labels_follow_python() {
         node.arg(scripts.join("tytx.mjs"))
             .args([&js, "duplicates", "false"]);
         let js_result = run(node, input.as_bytes());
+        let registry = registry();
         assert_eq!(
-            Bag::from_tytx(input).unwrap().to_tytx().unwrap().as_bytes(),
+            write(&registry, &read(&registry, input).unwrap(), false).as_bytes(),
             python_result
         );
         assert_eq!(js_result, raw.as_bytes());
@@ -180,34 +229,73 @@ fn duplicate_tytx_labels_follow_python() {
 
 #[test]
 fn subclass_registry_multiple_suffixes_and_inherited_classes() {
-    use genro_bag::wire::BagTypes;
-    let mut types = BagTypes::default();
-    types.register_subtype("X", "Page").unwrap();
-    types.register_type("CUSTOM", "Source").unwrap();
-    types.register_subtype("CUSTOM", "Extended").unwrap();
+    let mut registry = registry();
+    let page = BagClass::subclass("Page", "X");
+    register_subtype(&mut registry, "X", page.cls(), None).unwrap();
+    let source = BagClass::subclass("Source", "CUSTOM");
+    register_bag_type(&mut registry, &source).unwrap();
+    register_subtype(&mut registry, "CUSTOM", source.cls(), None).unwrap();
+    let extended = BagClass::subclass("Extended", "CUSTOM");
+    register_subtype(&mut registry, "CUSTOM", extended.cls(), None).unwrap();
     let data = r#"{"rows":[[[],"branch",null,"::CUSTOM",{}],[["branch"],"base",null,"::CUSTOM",{"__cls":"Source"}],[[],"plain",null,"::X",{}],[[],"sibling",null,"::X",{"__cls":"Page"}]],"__cls":"Extended"}::CUSTOM"#;
-    assert!(Bag::from_tytx(data).is_err());
-    let bag = types.from_tytx(data, true).unwrap();
-    assert_eq!(bag.wire_class().name(), "Extended");
-    assert_eq!(bag.to_tytx().unwrap(), data);
+    assert!(read(&self::registry(), data).is_err());
+    let bag = read(&registry, data).unwrap();
+    assert_eq!(bag.wire_class(), &extended);
+    assert_eq!(
+        bag.get_node("branch")
+            .unwrap()
+            .value
+            .as_bag()
+            .unwrap()
+            .wire_class(),
+        &extended
+    );
+    assert_eq!(
+        bag.get_node("branch.base")
+            .unwrap()
+            .value
+            .as_bag()
+            .unwrap()
+            .wire_class(),
+        &source
+    );
+    assert_eq!(
+        bag.get_node("plain")
+            .unwrap()
+            .value
+            .as_bag()
+            .unwrap()
+            .wire_class(),
+        &BagClass::default()
+    );
+    assert_eq!(
+        bag.get_node("sibling")
+            .unwrap()
+            .value
+            .as_bag()
+            .unwrap()
+            .wire_class(),
+        &page
+    );
+    assert_eq!(write(&registry, &bag, false), data);
     for compact in [true, false] {
-        let packed = bag.to_tytx_msgpack(compact).unwrap();
-        assert_eq!(types.from_tytx_msgpack(&packed).unwrap(), bag);
+        let packed = write_msgpack(&registry, &bag, compact);
+        assert_eq!(read_msgpack(&registry, &packed).unwrap(), bag);
     }
     let bad = r#"{"rows":[[[],"v",null,1,{"__cls":"Page"}]]}::X"#;
-    assert!(types.from_tytx(bad, true).is_err());
-    assert!(types.register_type("D", "Date").is_err());
+    assert!(read(&registry, bad).is_err());
+    assert!(register_bag_type(&mut registry, &BagClass::subclass("Date", "D")).is_err());
 }
 
 #[test]
 #[ignore = "requires the reference Python and JavaScript checkouts"]
 fn subclass_round_trip_python_rust_js_rust_python() {
-    use genro_bag::wire::BagTypes;
     let python = std::env::var("GENRO_BAG_PYTHON").expect("set GENRO_BAG_PYTHON");
     let js = std::env::var("GENRO_BAG_JS").expect("set GENRO_BAG_JS");
     let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/interop");
-    let mut types = BagTypes::default();
-    types.register_subtype("X", "Source").unwrap();
+    let mut registry = registry();
+    let source = BagClass::subclass("Source", "X");
+    register_subtype(&mut registry, "X", source.cls(), None).unwrap();
     for transport in ["json", "msgpack"] {
         for compact in [true, false] {
             let flag = compact.to_string();
@@ -220,23 +308,15 @@ fn subclass_round_trip_python_rust_js_rust_python() {
             };
             let convert = |bytes: &[u8]| {
                 let bag = if transport == "json" {
-                    types
-                        .from_tytx(std::str::from_utf8(bytes).unwrap(), true)
-                        .unwrap()
+                    read(&registry, std::str::from_utf8(bytes).unwrap()).unwrap()
                 } else {
-                    types.from_tytx_msgpack(bytes).unwrap()
+                    read_msgpack(&registry, bytes).unwrap()
                 };
-                assert_eq!(bag.wire_class().name(), "Source");
+                assert_eq!(bag.wire_class(), &source);
                 if transport == "json" {
-                    if compact {
-                        bag.to_tytx_compact()
-                    } else {
-                        bag.to_tytx()
-                    }
-                    .unwrap()
-                    .into_bytes()
+                    write(&registry, &bag, compact).into_bytes()
                 } else {
-                    bag.to_tytx_msgpack(compact).unwrap()
+                    write_msgpack(&registry, &bag, compact)
                 }
             };
             let mut node = Command::new("node");
@@ -252,27 +332,29 @@ fn subclass_round_trip_python_rust_js_rust_python() {
 #[allow(deprecated)]
 fn node_record_json_and_unmarked_input_follow_the_distinct_python_contracts() {
     let wire = r#"{"rows":[[[],"α",null,"::X",{}],[["α"],"dup","tag","word::N::T",{"a":"☀"}]]}::X"#;
-    let plain = Bag::from_tytx(wire).unwrap();
+    let registry = registry();
+    let plain = read(&registry, wire).unwrap();
     assert_eq!(
-        plain.to_json_untyped().unwrap(),
+        plain.to_json(&registry, false).unwrap(),
         r#"[{"label": "\u03b1", "value": [{"label": "dup", "value": "word::N", "attr": {"a": "\u2600"}, "tag": "tag"}], "attr": {}}]"#
     );
     assert_eq!(
-        plain.to_json().unwrap(),
+        plain.to_json(&registry, true).unwrap(),
         r#"[{"label":"α","value":[{"label":"dup","value":"word::N","attr":{"a":"☀"},"tag":"tag"}],"attr":{}}]"#
     );
-    let typed = Bag::from_tytx(
+    let typed = read(
+        &registry,
         r#"{"rows":[[[],"price",null,"12.50::N",{"changed":"2025-05-21::D"}]]}::JS::X"#,
     )
     .unwrap();
-    let output = typed.to_json().unwrap();
+    let output = typed.to_json(&registry, true).unwrap();
     assert_eq!(
         output,
         r#"[{"label":"price","value":"12.50::N","attr":{"changed":"2025-05-21::D"}}]::JS"#
     );
-    assert!(typed.to_json_untyped().is_err());
+    assert!(typed.to_json(&registry, false).is_err());
     assert_eq!(
-        Bag::from_json(&output)
+        Bag::from_json(&registry, &output, true)
             .unwrap()
             .get_item_static("r_00.label"),
         Some(Value::from("price"))
@@ -295,9 +377,10 @@ fn structured_json_matches_reference_exports() {
             .args(["records", mode, "false"]);
         run(cmd, data.as_bytes())
     };
+    let registry = registry();
     for data in [typed, plain] {
-        let bag = Bag::from_tytx(data).unwrap();
-        let expected = bag.to_json().unwrap();
+        let bag = read(&registry, data).unwrap();
+        let expected = bag.to_json(&registry, true).unwrap();
         assert_eq!(expected.as_bytes(), reference(data, "typed"));
         let mut node = Command::new("node");
         node.arg(scripts.join("tytx.mjs"))
@@ -305,9 +388,9 @@ fn structured_json_matches_reference_exports() {
         assert_eq!(expected.as_bytes(), run(node, data.as_bytes()));
     }
     assert_eq!(
-        Bag::from_tytx(plain)
+        read(&registry, plain)
             .unwrap()
-            .to_json_untyped()
+            .to_json(&registry, false)
             .unwrap()
             .as_bytes(),
         reference(plain, "untyped")

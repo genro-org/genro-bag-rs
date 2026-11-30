@@ -1,5 +1,5 @@
 //! XML fragments and documents. Python and JS differ on ordinary document roots.
-use crate::{resolver::Resolver, wire::decode_scalar, Bag, BagNode, Value};
+use crate::{resolver::Resolver, tytx_decode_text, Bag, BagNode, Value};
 use roxmltree::Node;
 
 /// XML presentation options corresponding to the native Python serializer.
@@ -92,7 +92,7 @@ fn read_node(element: Node, legacy: bool) -> Result<BagNode, String> {
         let value = if a.value().starts_with("::RSLV:") {
             Value::Resolver(Resolver::from_wire_string(a.value())?)
         } else {
-            decode_scalar(a.value())?
+            tytx_decode_text(a.value())?
         };
         node.attrs.insert(name.to_string(), value);
     }
@@ -107,7 +107,7 @@ fn read_node(element: Node, legacy: bool) -> Result<BagNode, String> {
             .filter_map(|n| n.text())
             .collect();
         node.value = match (legacy, dtype) {
-            (true, Some(code)) if code != "T" => decode_scalar(&format!("{contents}::{code}"))?,
+            (true, Some(code)) if code != "T" => tytx_decode_text(&format!("{contents}::{code}"))?,
             _ => contents.into(),
         };
     }
@@ -154,11 +154,9 @@ fn attr(out: &mut String, k: &str, v: &str) -> Result<(), String> {
 }
 fn scalar_text(value: &Value) -> Result<String, String> {
     match value {
-        Value::Scalar(serde_json::Value::String(s)) => Ok(s.clone()),
-        Value::Scalar(serde_json::Value::Null) => Ok(String::new()),
-        Value::Scalar(serde_json::Value::Bool(b)) => Ok(if *b { "True" } else { "False" }.into()),
+        Value::Scalar(genro_tytx::Value::Null) => Ok(String::new()),
+        // Python str(value).
         Value::Scalar(v) => Ok(v.to_string()),
-        Value::Typed { text, .. } => Ok(text.clone()),
         Value::Resolver(r) => r.to_wire_string(),
         _ => Err("compound scalar is not representable as ordinary XML text".into()),
     }
