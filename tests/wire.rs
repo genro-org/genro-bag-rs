@@ -24,6 +24,27 @@ fn typed_rows_literals_duplicate_branches_and_compact_references() {
 }
 
 #[test]
+fn envelope_fields_round_trip_through_the_bag_codec() {
+    let mut record = Bag::new();
+    record.set_item("literal", "3::L").unwrap();
+    let bag = Value::Bag(record);
+    let fields = json!({"amount":"37.50::N","values":[bag.to_wire_value().unwrap(), "3::L::T"]});
+    let decoded = Value::from_wire_value(&fields).unwrap();
+    assert_eq!(decoded.to_wire_value().unwrap(), fields);
+    let Value::Object(attrs) = decoded else {
+        panic!("expected named fields")
+    };
+    assert_eq!(attrs["values"], Value::List(vec![bag, Value::from("3::L")]));
+    assert_eq!(
+        attrs["amount"],
+        Value::Typed {
+            text: "37.50".into(),
+            dtype: "N".into()
+        }
+    );
+}
+
+#[test]
 fn rejects_unknown_parent_subtype_and_incorrect_envelope() {
     for input in [
         r#"{"rows":[[["absent"],"v",null,1,{}]]}::X"#,

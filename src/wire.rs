@@ -120,6 +120,24 @@ impl Encoder {
     }
 }
 
+impl Value {
+    /// Encode one field of a TYTX JSON envelope using the Bag wire codec.
+    pub fn to_wire_value(&self) -> Result<Json> {
+        Encoder {
+            rows: Vec::new(),
+            paths: None,
+            typed: false,
+            quote_literals: true,
+        }
+        .value(self)
+    }
+
+    /// Decode one field from a parsed TYTX JSON envelope.
+    pub fn from_wire_value(value: &Json) -> Result<Self> {
+        decode_value(value, 0, false, &BagTypes::default())
+    }
+}
+
 pub(crate) fn decode_scalar(s: &str) -> Result<Value> {
     decode_value(&Json::String(s.to_owned()), 0, false, &BagTypes::default())
 }
