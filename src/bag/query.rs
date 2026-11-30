@@ -149,8 +149,12 @@ impl Bag {
 
     /// Read each visited node once, including uncached branch/leaf resolvers.
     /// Read-only and writable resolvers retain their respective cache ownership.
-    pub fn get_leaves(&mut self) -> Result<Vec<(String, Value)>, crate::resolver::ResolverError> {
+    pub fn get_leaves(
+        &mut self,
+        registry: &genro_tytx::Registry,
+    ) -> Result<Vec<(String, Value)>, crate::resolver::ResolverError> {
         fn collect(
+            registry: &genro_tytx::Registry,
             bag: &mut Bag,
             prefix: &str,
             output: &mut Vec<(String, Value)>,
@@ -161,9 +165,9 @@ impl Bag {
                 } else {
                     format!("{prefix}.{}", node.label)
                 };
-                node.with_resolved_value(|value| {
+                node.with_resolved_value(registry, |value| {
                     if let Value::Bag(child) = value {
-                        collect(child, &path, output)
+                        collect(registry, child, &path, output)
                     } else {
                         output.push((path, value.clone()));
                         Ok(())
@@ -173,7 +177,7 @@ impl Bag {
             Ok(())
         }
         let mut result = Vec::new();
-        collect(self, "", &mut result)?;
+        collect(registry, self, "", &mut result)?;
         Ok(result)
     }
 

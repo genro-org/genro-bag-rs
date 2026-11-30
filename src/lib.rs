@@ -40,18 +40,22 @@ pub fn decode_bag_payload(registry: &Registry, data: &str) -> genro_tytx::Result
 
 /// Python `lambda bag: bag._to_tytx_payload()`: the serializer of a Bag type.
 ///
-/// A genro-tytx serializer gets no registry and cannot fail. Python
-/// `_to_tytx_payload` needs the registry and can raise. So `Value::tytx_value`
-/// calls `Bag::to_tytx_payload` with the registry before the TYTX encoding.
-/// It hands over the payload as the object of the custom value, and this
-/// serializer returns it.
+/// Python `_to_tytx_payload` reads the module-level registry. The Rust
+/// serializer gets the registry from genro-tytx and passes it on.
 fn bag_payload_serializer() -> Serializer {
-    Arc::new(|bag: &TytxValue| match bag {
-        TytxValue::Custom(_, payload) => payload
-            .downcast_ref::<String>()
-            .expect("a Bag reaches genro-tytx as the payload from Value::tytx_value")
-            .clone(),
-        other => panic!("the Bag serializer received a {} value", other.type_name()),
+    Arc::new(|registry: &Registry, bag: &TytxValue| {
+        let bag = match bag {
+            TytxValue::Custom(_, object) => object.downcast_ref::<Bag>(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Error::TypeError(format!(
+                "the Bag serializer received a {} value",
+                bag.type_name()
+            ))
+        })?;
+        bag.to_tytx_payload(registry, false)
+            .map_err(Error::ValueError)
     })
 }
 
@@ -98,24 +102,11 @@ pub fn register_bag_type(registry: &mut Registry, cls: &BagClass) -> genro_tytx:
     )
 }
 
-/// A registry with Bag registered, for the functions that read TYTX text
-/// without a registry argument: from_xml, the query string of a read, the
-/// inline Bag of a resolver and EnvResolver.
-///
-/// Python reads the module-level registry in these places. Rust builds the
-/// registry that Python has after `import genro_bag`. A class added by the
-/// application is not in it.
-pub(crate) fn bag_registry() -> Registry {
-    let mut registry = Registry::default();
-    register_bag(&mut registry).expect("the default registry has no X type");
-    registry
-}
-
-/// Python `from_tytx(text)` with the module-level registry, for the functions
-/// that use `bag_registry`.
-pub(crate) fn tytx_decode_text(text: &str) -> Result<Value, String> {
+/// Python `from_tytx(text)` (genro_tytx), as a Bag value: from_xml, the
+/// query string of a read and EnvResolver call it.
+pub(crate) fn tytx_decode_text(registry: &Registry, text: &str) -> Result<Value, String> {
     genro_tytx::from_tytx(
-        &bag_registry(),
+        registry,
         Some(&genro_tytx::Encoded::Str(text.to_owned())),
         None,
     )

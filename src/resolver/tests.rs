@@ -2,6 +2,13 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The registry that Python has after `import genro_bag`.
+fn tytx_registry() -> genro_tytx::Registry {
+    let mut registry = genro_tytx::Registry::default();
+    crate::register_bag(&mut registry).unwrap();
+    registry
+}
+
 fn number(n: u32) -> Value {
     Value::from(json!(n))
 }
@@ -25,22 +32,37 @@ fn declared_inputs_cache_one_off_and_read_only_are_independent() {
         Ok(kw["n"].clone())
     })));
     n.attrs.insert("ui".into(), number(0));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(1)));
-    n.attrs.insert("ui".into(), number(9));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(1)));
-    n.attrs.insert("n".into(), number(2));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(2)));
     assert_eq!(
-        n.resolve_value(&Attrs::from([("n".into(), number(8))])),
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(1))
+    );
+    n.attrs.insert("ui".into(), number(9));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(1))
+    );
+    n.attrs.insert("n".into(), number(2));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(2))
+    );
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::from([("n".into(), number(8))])),
         Ok(number(8))
     );
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(2)));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(2))
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 3);
     assert_eq!(n.value, number(70));
     n.resolver_mut().unwrap().reset();
     assert!(n.resolver().unwrap().expired());
     assert_eq!(calls.load(Ordering::Relaxed), 3);
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(2)));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(2))
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 4);
 }
 
@@ -59,7 +81,10 @@ fn writable_rebind_always_reloads_and_stores_without_a_cache_ttl() {
     );
     assert_eq!(resolver.resolve(&Attrs::new()), Ok(number(1)));
     n.set_resolver(Some(resolver));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(2)));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(2))
+    );
     assert_eq!(n.value, number(2));
     let mut resolver = n.set_resolver(None).unwrap();
     assert_eq!(resolver.resolve(&Attrs::new()), Ok(number(3)));
@@ -105,11 +130,17 @@ fn failed_reads_preserve_previous_snapshot_and_retry_the_new_inputs() {
             Ok(args["value"].clone())
         },
     )));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(11)));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(11))
+    );
     n.attrs.insert("value".into(), number(12));
-    assert!(n.resolve_value(&Attrs::new()).is_err());
+    assert!(n.resolve_value(&tytx_registry(), &Attrs::new()).is_err());
     assert_eq!(n.value, number(11));
-    assert_eq!(n.resolve_value(&Attrs::new()), Ok(number(12)));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()),
+        Ok(number(12))
+    );
 }
 
 #[test]
@@ -140,12 +171,18 @@ fn python_base_defaults_depend_on_ttl_but_callbacks_default_writable() {
         Attrs::new(),
         |_| Ok(number(1)),
     )));
-    assert_eq!(n.resolve_value(&Attrs::new()).unwrap(), number(1));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap(),
+        number(1)
+    );
     assert_eq!(n.value, number(7));
     n.set_resolver(Some(Resolver::callback(ResolverOptions::default(), |_| {
         Ok(number(2))
     })));
-    assert_eq!(n.resolve_value(&Attrs::new()).unwrap(), number(2));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap(),
+        number(2)
+    );
     assert_eq!(n.value, number(2));
     n.set_resolver(Some(Resolver::from_loader(
         CachePolicy::Forever,
@@ -153,7 +190,10 @@ fn python_base_defaults_depend_on_ttl_but_callbacks_default_writable() {
         Attrs::new(),
         |_| Ok(number(3)),
     )));
-    assert_eq!(n.resolve_value(&Attrs::new()).unwrap(), number(3));
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap(),
+        number(3)
+    );
     assert_eq!(n.value, number(3));
 }
 
@@ -188,12 +228,21 @@ fn registered_descriptions_bind_without_loading_and_preserve_unknown_and_signed_
     bad.label = "bad".into();
     let mut bag = Bag::from_nodes(vec![n, bad]);
     assert!(reg.bind_bag(&mut bag).is_err());
-    assert_eq!(bag.resolve_item("value"), Err(ResolverError::Opaque));
+    assert_eq!(
+        bag.resolve_item(&tytx_registry(), "value"),
+        Err(ResolverError::Opaque)
+    );
     bag.get_node_mut("bad").unwrap().set_resolver(None);
     reg.bind_bag(&mut bag).unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 0);
-    assert_eq!(bag.resolve_item("value?lazy").unwrap(), Some(number(7)));
-    assert_eq!(bag.resolve_item("value").unwrap(), Some(number(7)));
+    assert_eq!(
+        bag.resolve_item(&tytx_registry(), "value?lazy").unwrap(),
+        Some(number(7))
+    );
+    assert_eq!(
+        bag.resolve_item(&tytx_registry(), "value").unwrap(),
+        Some(number(7))
+    );
     assert_eq!(
         bag.get_node("value")
             .unwrap()
@@ -262,7 +311,7 @@ fn as_bag_converts_attached_nonempty_results_after_loading() {
             Resolver::callback(opts.clone(), move |_| Ok(captured.clone())).with_as_bag(true);
         assert_eq!(r.resolve(&Attrs::new()).unwrap(), raw);
         n.set_resolver(Some(r));
-        let Value::Bag(b) = n.resolve_value(&Attrs::new()).unwrap() else {
+        let Value::Bag(b) = n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap() else {
             panic!("expected inline Bag");
         };
         assert_eq!(b.get_node(path).unwrap().value, expected.into());
@@ -278,7 +327,10 @@ fn as_bag_converts_attached_nonempty_results_after_loading() {
         n.set_resolver(Some(
             Resolver::callback(opts.clone(), move |_| Ok(captured.clone())).with_as_bag(true),
         ));
-        assert_eq!(n.resolve_value(&Attrs::new()).unwrap(), raw);
+        assert_eq!(
+            n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap(),
+            raw
+        );
     }
 }
 
@@ -299,28 +351,32 @@ fn native_uuid_and_environment_load_only_after_explicit_class_registration() {
         };
         assert_eq!(uuid::Uuid::parse_str(&s).unwrap().get_version_num(), 1);
     }
-    registry.register_environment().unwrap();
+    registry.register_environment(&tytx_registry()).unwrap();
     let missing = "GENRO_BAG_RS_TEST_NONEXISTENT_36AA91061E404B2DA743";
-    let mut r = Resolver::environment(missing, json!("12"), Some("L"));
+    let mut r = Resolver::environment(&tytx_registry(), missing, json!("12"), Some("L"));
     assert_eq!(r.resolve(&Attrs::new()), Ok(number(12)));
     let mut decoded = registry.decode(&r.to_wire_string().unwrap()).unwrap();
     assert_eq!(decoded.resolve(&Attrs::new()), Ok(number(12)));
-    assert!(Resolver::environment(missing, json!("oops"), Some("L"))
-        .resolve(&Attrs::new())
-        .is_err());
+    assert!(
+        Resolver::environment(&tytx_registry(), missing, json!("oops"), Some("L"))
+            .resolve(&Attrs::new())
+            .is_err()
+    );
     assert_eq!(
-        Resolver::environment(missing, json!(null), Some("L")).resolve(&Attrs::new()),
+        Resolver::environment(&tytx_registry(), missing, json!(null), Some("L"))
+            .resolve(&Attrs::new()),
         Ok(json!(null).into())
     );
     let mut input = node(number(0));
     input.set_resolver(Some(Resolver::environment(
+        &tytx_registry(),
         missing,
         json!("fallback"),
         None,
     )));
     input.attrs.insert("var_name".into(), Value::from("PATH"));
     assert_eq!(
-        input.resolve_value(&Attrs::new()),
+        input.resolve_value(&tytx_registry(), &Attrs::new()),
         Ok(Value::from(std::env::var("PATH").unwrap()))
     );
 }
@@ -338,30 +394,45 @@ fn copied_bags_rebuild_resolvers_and_keep_their_cache_private() {
         move |_| Ok(number(1 + observed.fetch_add(1, Ordering::Relaxed))),
     )));
     let mut bag = Bag::from_nodes(vec![n]);
-    assert_eq!(bag.resolve_item("value").unwrap(), Some(number(1)));
+    assert_eq!(
+        bag.resolve_item(&tytx_registry(), "value").unwrap(),
+        Some(number(1))
+    );
     let mut copy = bag.clone();
     assert_eq!(copy.get_node("value").unwrap().value, number(1));
-    assert_eq!(copy.resolve_item("value").unwrap(), Some(number(2)));
-    assert_eq!(bag.resolve_item("value").unwrap(), Some(number(1)));
+    assert_eq!(
+        copy.resolve_item(&tytx_registry(), "value").unwrap(),
+        Some(number(2))
+    );
+    assert_eq!(
+        bag.resolve_item(&tytx_registry(), "value").unwrap(),
+        Some(number(1))
+    );
 }
 
 #[test]
 fn ordinary_reads_keep_effective_inputs_but_one_off_and_copy_leave_owner_unchanged() {
     let mut reg = ResolverRegistry::new();
-    reg.register_environment().unwrap();
+    reg.register_environment(&tytx_registry()).unwrap();
     let raw = r#"::RSLV:{"resolver_module":"genro_bag.resolvers.env_resolver","resolver_class":"EnvResolver","args":["GENRO_BAG_SCRATCH_DOES_NOT_EXIST"],"kwargs":{}}"#;
     let mut n = node(number(0));
     n.set_resolver(Some(reg.decode(raw).unwrap()));
     n.attrs.insert("var_name".into(), Value::from("PATH"));
-    let result = n.resolve_value(&Attrs::new()).unwrap();
+    let result = n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap();
     assert!(!result.is_null());
     n.attrs.shift_remove("var_name");
-    assert_eq!(n.resolve_value(&Attrs::new()).unwrap(), result);
+    assert_eq!(
+        n.resolve_value(&tytx_registry(), &Attrs::new()).unwrap(),
+        result
+    );
     assert!(n
-        .resolve_value(&Attrs::from([(
-            "var_name".into(),
-            Value::from("GENRO_BAG_SCRATCH_DOES_NOT_EXIST")
-        )]))
+        .resolve_value(
+            &tytx_registry(),
+            &Attrs::from([(
+                "var_name".into(),
+                Value::from("GENRO_BAG_SCRATCH_DOES_NOT_EXIST")
+            )])
+        )
         .unwrap()
         .is_null());
     let wire = n.resolver().unwrap().to_wire_string().unwrap();

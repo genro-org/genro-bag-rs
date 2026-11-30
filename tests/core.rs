@@ -1,6 +1,13 @@
 use genro_bag::{Attrs, Bag, BagNode, QueryCell, QueryOptions, Value, WriteOptions};
 use serde_json::json;
 
+/// The registry that Python has after `import genro_bag`.
+fn registry() -> genro_bag::genro_tytx::Registry {
+    let mut registry = genro_bag::genro_tytx::Registry::default();
+    genro_bag::register_bag(&mut registry).unwrap();
+    registry
+}
+
 /// The JSON value of a native TYTX value, for the traces that compare JSON.
 fn json_of(value: &genro_bag::genro_tytx::Value) -> serde_json::Value {
     serde_json::from_slice(&genro_bag::genro_tytx::json_dumps(value).unwrap()).unwrap()
@@ -196,9 +203,13 @@ fn core_path_and_query_trace_matches_python_and_javascript() {
     }
     let result = json!([
         b.keys().collect::<Vec<_>>(),
-        native(b.get_item("rows.#id=1.count").unwrap().unwrap_or_default()),
-        native(b.get_item("rows.#1?id").unwrap().unwrap()),
-        native(b.get_item("rows.a?unit&id").unwrap().unwrap()),
+        native(
+            b.get_item(&registry(), "rows.#id=1.count")
+                .unwrap()
+                .unwrap_or_default()
+        ),
+        native(b.get_item(&registry(), "rows.#1?id").unwrap().unwrap()),
+        native(b.get_item(&registry(), "rows.a?unit&id").unwrap().unwrap()),
         b.query("rows:#k", Default::default())
             .into_iter()
             .map(|r| match r.into_iter().next().unwrap() {
@@ -249,9 +260,9 @@ fn stable_sort_and_strict_sums_keep_nulls_and_decimal_precision() {
             b.set_item(&format!("{label}?score"), score).unwrap();
         }
     }
-    b.sort("#a.score:a").unwrap();
+    b.sort(&registry(), "#a.score:a").unwrap();
     assert_eq!(b.keys().collect::<Vec<_>>(), ["n1", "n2", "zero", "high"]);
-    b.sort("#a.score:D").unwrap();
+    b.sort(&registry(), "#a.score:D").unwrap();
     assert_eq!(b.keys().collect::<Vec<_>>(), ["high", "zero", "n1", "n2"]);
     assert_eq!(b.sum("#a.score", false).unwrap(), 10.into());
     assert!(b.sum("#a.score", true).unwrap().is_null());
@@ -278,12 +289,12 @@ fn numeric_sort_keeps_large_integers_distinct_without_float_rounding() {
     b.set_item("hi", 9007199254740993u64).unwrap();
     b.set_item("lo", 9007199254740992f64).unwrap();
     b.set_item("negative", -1).unwrap();
-    b.sort("#v").unwrap();
+    b.sort(&registry(), "#v").unwrap();
     assert_eq!(b.keys().collect::<Vec<_>>(), ["negative", "lo", "hi"]);
     let mut mixed = Bag::new();
     mixed.set_item("b", "one").unwrap();
     mixed.set_item("a", 1).unwrap();
-    assert!(mixed.sort("#v").is_err());
+    assert!(mixed.sort(&registry(), "#v").is_err());
     assert_eq!(mixed.keys().collect::<Vec<_>>(), ["b", "a"]);
 }
 
@@ -309,7 +320,10 @@ fn traversal_is_static_and_dynamic_leaves_read_each_uncached_node_once() {
         ["branch"]
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(b.get_leaves().unwrap(), [("branch.leaf".into(), 7.into())]);
+    assert_eq!(
+        b.get_leaves(&registry()).unwrap(),
+        [("branch.leaf".into(), 7.into())]
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -344,7 +358,7 @@ fn numeric_reductions_and_sort_trace_matches_python() {
         BagNode::new("float", 9007199254740992f64),
     ]);
     for spec in ["#v:a", "#v:D"] {
-        data.sort(spec).unwrap();
+        data.sort(&registry(), spec).unwrap();
         results.push(json!(data.keys().collect::<Vec<_>>()));
     }
     let out = std::process::Command::new(std::env::var("GENRO_BAG_PYTHON").unwrap())

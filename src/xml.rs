@@ -1,5 +1,7 @@
 //! XML fragments and documents. Python and JS differ on ordinary document roots.
-use crate::{resolver::Resolver, tytx_decode_text, Bag, BagNode, Value};
+use crate::tytx_decode_text;
+use crate::{resolver::Resolver, Bag, BagNode, Value};
+use genro_tytx::Registry;
 use roxmltree::Node;
 
 /// XML presentation options corresponding to the native Python serializer.
@@ -10,14 +12,16 @@ pub struct XmlOptions<'a> {
     pub self_closed_tags: Option<&'a [&'a str]>,
 }
 impl Bag {
-    pub fn from_xml(text: &str) -> Result<Self, String> {
+    /// Python reads the module-level genro_tytx registry. Rust gets it as the
+    /// first argument.
+    pub fn from_xml(registry: &Registry, text: &str) -> Result<Self, String> {
         let doc = roxmltree::Document::parse(text).map_err(|e| e.to_string())?;
         let element = doc.root_element();
         let legacy = element.tag_name().name() == "GenRoBag";
         if legacy {
-            read_children(element, legacy)
+            read_children(registry, element, legacy)
         } else {
-            Ok(Bag::from_nodes(vec![read_node(element, false)?]))
+            Ok(Bag::from_nodes(vec![read_node(registry, element, false)?]))
         }
     }
     /// Emit the ordered top-level elements without a wrapper.
@@ -40,11 +44,11 @@ impl Bag {
     }
 }
 
-fn read_children(element: Node, legacy: bool) -> Result<Bag, String> {
+fn read_children(registry: &Registry, element: Node, legacy: bool) -> Result<Bag, String> {
     let mut nodes = Vec::new();
     let mut labels = std::collections::HashSet::new();
     for child in element.children().filter(Node::is_element) {
-        let mut node = read_node(child, legacy)?;
+        let mut node = read_node(registry, child, legacy)?;
         let label = node.label.clone();
         let mut suffix = 1;
         while !labels.insert(node.label.clone()) {
@@ -56,7 +60,7 @@ fn read_children(element: Node, legacy: bool) -> Result<Bag, String> {
     Ok(Bag::from_nodes(nodes))
 }
 
-fn read_node(element: Node, legacy: bool) -> Result<BagNode, String> {
+fn read_node(registry: &Registry, element: Node, legacy: bool) -> Result<BagNode, String> {
     let input = element.document().input_text();
     let tag = input[element.range().start + 1..]
         .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
@@ -92,14 +96,14 @@ fn read_node(element: Node, legacy: bool) -> Result<BagNode, String> {
         let value = if a.value().starts_with("::RSLV:") {
             Value::Resolver(Resolver::from_wire_string(a.value())?)
         } else {
-            tytx_decode_text(a.value())?
+            tytx_decode_text(registry, a.value())?
         };
         node.attrs.insert(name.to_string(), value);
     }
     if element.children().any(|n| n.is_element())
         || dtype.is_some_and(|t| t.eq_ignore_ascii_case("bag"))
     {
-        node.value = Value::Bag(read_children(element, legacy)?);
+        node.value = Value::Bag(read_children(registry, element, legacy)?);
     } else {
         let contents: String = element
             .children()
@@ -107,7 +111,9 @@ fn read_node(element: Node, legacy: bool) -> Result<BagNode, String> {
             .filter_map(|n| n.text())
             .collect();
         node.value = match (legacy, dtype) {
-            (true, Some(code)) if code != "T" => tytx_decode_text(&format!("{contents}::{code}"))?,
+            (true, Some(code)) if code != "T" => {
+                tytx_decode_text(registry, &format!("{contents}::{code}"))?
+            }
             _ => contents.into(),
         };
     }

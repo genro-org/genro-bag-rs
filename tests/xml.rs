@@ -1,8 +1,15 @@
 use genro_bag::{Bag, Value};
+/// The registry that Python has after `import genro_bag`.
+fn registry() -> genro_bag::genro_tytx::Registry {
+    let mut registry = genro_bag::genro_tytx::Registry::default();
+    genro_bag::register_bag(&mut registry).unwrap();
+    registry
+}
+
 #[test]
 fn python_document_root_and_repeated_xml_elements_keep_their_source_tags() {
     let xml = "<root><item n=\"1\">A</item><item_1>B</item_1><item>C</item></root>";
-    let bag = Bag::from_xml(xml).unwrap();
+    let bag = Bag::from_xml(&registry(), xml).unwrap();
     let branch = bag.get_node("root").unwrap().value.as_bag().unwrap();
     assert_eq!(
         branch
@@ -18,6 +25,7 @@ fn python_document_root_and_repeated_xml_elements_keep_their_source_tags() {
 #[test]
 fn legacy_envelope_distinguishes_typed_values_and_plain_empty_nodes() {
     let bag = Bag::from_xml(
+        &registry(),
         "<GenRoBag><n _T=\"L\" scale=\"2::L\">42</n><list _T=\"BAG\"/><text/></GenRoBag>",
     )
     .unwrap();
@@ -33,8 +41,11 @@ fn legacy_envelope_distinguishes_typed_values_and_plain_empty_nodes() {
 fn compare_xml_with_python_and_js() {
     use serde_json::json;
     use std::process::Command;
-    let root = Bag::from_xml("<root><item n=\"1\">A</item><item_1>B</item_1><item>C</item></root>")
-        .unwrap();
+    let root = Bag::from_xml(
+        &registry(),
+        "<root><item n=\"1\">A</item><item_1>B</item_1><item>C</item></root>",
+    )
+    .unwrap();
     let branch = root.get_node("root").unwrap().value.as_bag().unwrap();
     let names = |b: &Bag| {
         b.nodes()
@@ -71,6 +82,7 @@ fn compare_xml_with_python_and_js() {
 fn pretty_xml_respects_space_preserve_and_empty_tag_policy() {
     use genro_bag::xml::XmlOptions;
     let bag = Bag::from_xml(
+        &registry(),
         "<root><group xml:space=\"preserve\"><a>x</a><b>y</b></group><empty/></root>",
     )
     .unwrap();

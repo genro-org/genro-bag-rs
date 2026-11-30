@@ -21,7 +21,7 @@ The target is full compatibility with Python Genro Bag. Compare JavaScript on th
 
 ## TYTX through genro-tytx
 
-The crate depends on the `genro-tytx` crate, as Python `genro-bag` depends on Python `genro-tytx`. The Python reference for this structure is `genro-bag` fc127ef and `genro-tytx` db3ff4e.
+The crate depends on the `genro-tytx` crate, as Python `genro-bag` depends on Python `genro-tytx`. The Python reference for this structure is `genro-bag` fc127ef and `genro-tytx` db3ff4e. The crate needs a genro-tytx crate whose `Serializer` gets the registry and returns a Result (`Fn(&Registry, &Value) -> Result<String>`).
 
 | Python | Rust |
 | --- | --- |
@@ -40,9 +40,9 @@ The crate depends on the `genro-tytx` crate, as Python `genro-bag` depends on Py
 These rules apply:
 
 - A Bag value holds the native values of genro-tytx. `Value::Scalar` holds a `genro_tytx::Value`. It never holds a list, a dict or a Bag. `Value::Bag`, `Value::List` and `Value::Object` hold these, so that a nested Bag stays owned and mutable.
-- The registry is an instance. The TYTX functions of a Bag take it as their first argument.
+- The registry is an instance. Python uses one module-level registry. Every Rust function that reads TYTX text or writes it takes the registry as its first argument: the TYTX and JSON functions, `from_xml`, the reads that decode a query string or convert a resolver result into a Bag (`get_item`, `resolve_item`, `resolve_item_with`, `resolve_value`, `get_leaves`, `sort`), and `Resolver::environment`.
+- The "X" serializer calls `Bag::to_tytx_payload` with the registry that genro-tytx gives it, as the Python lambda calls `_to_tytx_payload`. Its error goes up through `genro_tytx::to_tytx`.
 - A Bag class is a `BagClass`: a genro-tytx `TypeKey` and a TYTX suffix. Rust has no Bag subclasses.
-- `from_xml`, the query string of a read, the inline Bag of a resolver and `EnvResolver` read TYTX text without a registry argument. They use a new registry with Bag registered. Python uses the module-level registry. A class that the application adds is not in this registry.
 
 ## Differences that come from genro-tytx
 
@@ -55,7 +55,7 @@ The `genro-tytx` crate lists its differences from Python in its README. These di
 
 ## Differences that come from the Rust structure
 
-- A genro-tytx serializer gets no registry and cannot fail. Python `_to_tytx_payload` needs both. So `Value::tytx_value` encodes a Bag before the TYTX encoding, and the "X" serializer returns that payload. A decoded Bag custom value passed directly to `genro_tytx::to_tytx` stops the program with a panic. Convert it with `Value::from` and `Value::tytx_value` first.
+- An EnvResolver keeps a copy of the registry that it gets at construction. Python `load()` reads the module-level registry at each read. A type registered after the construction is not in the copy.
 - Python `from_tytx` reads the class of its caller from a context variable. That class changes the result only for a class of a "replacement." module. Rust always reads with the Bag class.
 - Python takes `sign_key` and `expires_in` in the TYTX functions. Rust does not sign resolver payloads.
 - Rust refuses a parent path with more than 128 labels. A deeper tree overflows the stack of the recursive Bag functions.

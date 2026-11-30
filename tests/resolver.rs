@@ -2,6 +2,13 @@ use genro_bag::resolver::{CachePolicy, Resolver, ResolverOptions};
 use genro_bag::{Attrs, Bag, BagNode, Value};
 use serde_json::{json, Value as Json};
 
+/// The registry that Python has after `import genro_bag`.
+fn registry() -> genro_bag::genro_tytx::Registry {
+    let mut registry = genro_bag::genro_tytx::Registry::default();
+    genro_bag::register_bag(&mut registry).unwrap();
+    registry
+}
+
 /// The JSON value of a native TYTX value, for the traces that compare JSON.
 fn json_of(value: &genro_bag::genro_tytx::Value) -> Json {
     serde_json::from_slice(&genro_bag::genro_tytx::json_dumps(value).unwrap()).unwrap()
@@ -28,18 +35,18 @@ fn trace(read_only: bool) -> Json {
     let mut node = BagNode::new("value", Json::Null);
     node.set_resolver(Some(resolver));
     let mut bag = Bag::from_nodes(vec![node]);
-    let mut values = vec![bag.resolve_item("value").unwrap().unwrap()];
+    let mut values = vec![bag.resolve_item(&registry(), "value").unwrap().unwrap()];
     bag.get_node_mut("value")
         .unwrap()
         .attrs
         .insert("ui".into(), json!(true).into());
-    values.push(bag.resolve_item("value").unwrap().unwrap());
+    values.push(bag.resolve_item(&registry(), "value").unwrap().unwrap());
     bag.get_node_mut("value")
         .unwrap()
         .attrs
         .insert("n".into(), json!(2).into());
     for path in ["value", "value?n=8::L", "value"] {
-        values.push(bag.resolve_item(path).unwrap().unwrap());
+        values.push(bag.resolve_item(&registry(), path).unwrap().unwrap());
     }
     values.push(bag.get_node("value").unwrap().value.clone());
     bag.get_node_mut("value")
@@ -47,7 +54,7 @@ fn trace(read_only: bool) -> Json {
         .resolver_mut()
         .unwrap()
         .reset();
-    values.push(bag.resolve_item("value").unwrap().unwrap());
+    values.push(bag.resolve_item(&registry(), "value").unwrap().unwrap());
     let scalars = values
         .into_iter()
         .map(|v| {
@@ -121,13 +128,14 @@ fn branch_resolvers_and_attribute_resolvers_reuse_their_own_cache() {
     })));
     let mut bag = Bag::from_nodes(vec![outer]);
     assert_eq!(
-        bag.resolve_item("outer.leaf?description").unwrap(),
+        bag.resolve_item(&registry(), "outer.leaf?description")
+            .unwrap(),
         Some(json!("ok").into())
     );
     assert_eq!(*calls.lock().unwrap(), 0);
     for _ in 0..2 {
         assert_eq!(
-            bag.resolve_item("outer.leaf").unwrap(),
+            bag.resolve_item(&registry(), "outer.leaf").unwrap(),
             Some(json!("leaf").into())
         );
     }
@@ -144,7 +152,7 @@ fn base_resolver_uses_python_readonly_default_where_js_differs() {
         Attrs::new(),
         |_| Ok(json!(42).into()),
     )));
-    let Value::Scalar(dynamic) = n.resolve_value(&Attrs::new()).unwrap() else {
+    let Value::Scalar(dynamic) = n.resolve_value(&registry(), &Attrs::new()).unwrap() else {
         unreachable!()
     };
     let Value::Scalar(static_value) = n.value else {

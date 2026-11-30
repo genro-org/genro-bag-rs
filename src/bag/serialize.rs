@@ -19,15 +19,15 @@ impl Value {
     ///
     /// Python needs no conversion: a node value is a Python value already.
     /// A Bag becomes a genro-tytx custom value of the type registered for its
-    /// suffix (Python finds it through the class ancestors). Its object is
-    /// the payload from `Bag::to_tytx_payload`: see `bag_payload_serializer`.
-    /// A resolver inside a container cannot be encoded, as in Python.
+    /// suffix (Python finds it through the class ancestors). Its object is a
+    /// copy of the Bag. A resolver inside a container cannot be encoded, as
+    /// in Python.
     pub fn tytx_value(&self, registry: &Registry) -> Result<TytxValue> {
         Ok(match self {
             Value::Scalar(value) => value.clone(),
             Value::Bag(bag) => {
                 let cls = get_inherited_class(registry, None, bag.wire_class().suffix())?;
-                TytxValue::Custom(cls.cls(), Arc::new(bag.to_tytx_payload(registry, false)?))
+                TytxValue::Custom(cls.cls(), Arc::new(bag.clone()))
             }
             Value::List(items) => TytxValue::List(
                 items

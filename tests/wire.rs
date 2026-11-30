@@ -396,3 +396,25 @@ fn structured_json_matches_reference_exports() {
         reference(plain, "untyped")
     );
 }
+
+#[test]
+fn bag_serializer_error_goes_up_through_genro_tytx() {
+    // Python: the exception of _to_tytx_payload goes up through to_tytx.
+    let registry = registry();
+    let mut nested = Bag::new();
+    nested.set_item("v?__cls", "Page").unwrap();
+    let value = Value::List(vec![Value::Bag(nested)]);
+    let error = to_tytx(
+        &registry,
+        &value.tytx_value(&registry).unwrap(),
+        None,
+        false,
+        false,
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("__cls"), "{error}");
+    let mut outer = Bag::new();
+    outer.set_item("values", value).unwrap();
+    assert!(outer.to_tytx(&registry, Transport::Json, false).is_err());
+}

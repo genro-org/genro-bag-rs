@@ -363,11 +363,15 @@ impl Bag {
     }
     /// Read through branch, node and attribute resolvers. A static snapshot can be
     /// obtained explicitly with get_item_static without issuing any resolver I/O.
+    ///
+    /// Python reads the module-level genro_tytx registry for the query string
+    /// of the path and for a resolver result that becomes a Bag.
     pub fn get_item(
         &mut self,
+        registry: &genro_tytx::Registry,
         path: &str,
     ) -> Result<Option<Value>, crate::resolver::ResolverError> {
-        self.resolve_item(path)
+        self.resolve_item(registry, path)
     }
 
     pub fn contains(&self, path: &str) -> bool {

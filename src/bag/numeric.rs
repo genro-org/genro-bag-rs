@@ -282,7 +282,9 @@ impl Bag {
         }
     }
 
-    pub fn sort(&mut self, spec: &str) -> Result<(), BagError> {
+    /// Python reads the module-level genro_tytx registry when a sort key
+    /// reads a node through a resolver.
+    pub fn sort(&mut self, registry: &genro_tytx::Registry, spec: &str) -> Result<(), BagError> {
         let mut indices = (0..self.nodes.len()).collect::<Vec<_>>();
         for level in spec.split(',').rev() {
             let (column, mode) = level.trim().split_once(':').unwrap_or((level.trim(), "a"));
@@ -293,7 +295,7 @@ impl Bag {
                 let key = if column.eq_ignore_ascii_case("#k") {
                     n.label.as_str().into()
                 } else if column.eq_ignore_ascii_case("#v") {
-                    n.resolve_value(&Attrs::new())
+                    n.resolve_value(registry, &Attrs::new())
                         .map_err(|e| BagError::Query(e.to_string()))?
                 } else if column
                     .get(..3)
@@ -302,11 +304,11 @@ impl Bag {
                     n.attrs.get(&column[3..]).cloned().unwrap_or_default()
                 } else {
                     match n
-                        .resolve_value(&Attrs::new())
+                        .resolve_value(registry, &Attrs::new())
                         .map_err(|e| BagError::Query(e.to_string()))?
                     {
                         Value::Bag(mut b) => b
-                            .get_item(column)
+                            .get_item(registry, column)
                             .map_err(|e| BagError::Query(e.to_string()))?
                             .unwrap_or_default(),
                         Value::Object(o) => o.get(column).cloned().unwrap_or_default(),
