@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Cargo.toml reads genro-tytx from ../genro-tytx-rs, as in a local checkout.
+      - name: Clone genro-tytx-rs next to the crate
+        run: git clone --depth 1 https://github.com/genro-org/genro-tytx-rs ../genro-tytx-rs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
