@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Ordered hierarchical Genro Bags with node attributes"
-publish = false
+repository = "https://github.com/genro-org/genro-bag-rs"
+readme = "README.md"
+keywords = ["genro", "bag", "tytx", "hierarchical"]
+categories = ["data-structures", "encoding"]
+# The interoperability scripts need the Python and JavaScript checkouts.
+exclude = [".github/", "tests/interop/", "AGENTS.md"]
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
