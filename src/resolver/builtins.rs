@@ -2,6 +2,7 @@
 //! loaders automatically; an application explicitly registers each class.
 use super::{CachePolicy, Resolver, ResolverError, ResolverOptions, ResolverRegistry, RetryPolicy};
 use crate::{Attrs, Value};
+use genro_tytx::Registry;
 use serde_json::{json, Map, Value as Json};
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -45,9 +46,17 @@ impl Resolver {
 
     /// Read the variable on each call. Defaults optionally go through the same
     /// TYTX type conversion as an environment string.
-    pub fn environment(variable: &str, default: Json, dtype: Option<&str>) -> Self {
+    ///
+    /// Python `load()` reads the module-level genro_tytx registry. The
+    /// resolver keeps a copy of `registry` for the dtype conversion.
+    pub fn environment(
+        registry: &Registry,
+        variable: &str,
+        default: Json,
+        dtype: Option<&str>,
+    ) -> Self {
         let kw = json!({"var_name":variable,"default":default,"dtype":dtype,"cache_time":0,"read_only":false});
-        let mut r = env_resolver(&[], kw.as_object().unwrap()).unwrap();
+        let mut r = env_resolver(registry.clone(), &[], kw.as_object().unwrap()).unwrap();
         r.attach_description(description(ENV_CLASS, json!([variable]), kw));
         r
     }
@@ -60,8 +69,13 @@ impl ResolverRegistry {
 
     /// A descriptor can choose an environment variable at read time. Register
     /// this class only for documents whose loaders the application trusts.
-    pub fn register_environment(&mut self) -> Result<(), String> {
-        self.register(ENV_CLASS.0, ENV_CLASS.1, env_resolver)
+    ///
+    /// The resolvers that the factory builds keep a copy of `registry`.
+    pub fn register_environment(&mut self, registry: &Registry) -> Result<(), String> {
+        let registry = registry.clone();
+        self.register(ENV_CLASS.0, ENV_CLASS.1, move |args, kw| {
+            env_resolver(registry.clone(), args, kw)
+        })
     }
 }
 
@@ -139,7 +153,11 @@ fn uuid_resolver(args: &[Json], kw: &Map<String, Json>) -> Result<Resolver, Stri
     configure(r, kw)
 }
 
-fn env_resolver(args: &[Json], kw: &Map<String, Json>) -> Result<Resolver, String> {
+fn env_resolver(
+    registry: Registry,
+    args: &[Json],
+    kw: &Map<String, Json>,
+) -> Result<Resolver, String> {
     if args.len() > 1 {
         return Err("EnvResolver takes at most one positional argument".into());
     }
@@ -157,7 +175,7 @@ fn env_resolver(args: &[Json], kw: &Map<String, Json>) -> Result<Resolver, Strin
     let default = kw.get("default").cloned().unwrap_or(Json::Null);
     let params = Attrs::from([("var_name".into(), Value::from(var))]);
     let r = Resolver::callback(options(kw, 0.0, params)?, move |p| {
-        let Some(Value::Scalar(Json::String(name))) = p.get("var_name") else {
+        let Some(Value::Scalar(genro_tytx::Value::Str(name))) = p.get("var_name") else {
             return Err(ResolverError::Load("var_name must be a string".into()));
         };
         // std::env::var panics on invalid OS keys. A Python lookup with one
@@ -167,18 +185,13 @@ fn env_resolver(args: &[Json], kw: &Map<String, Json>) -> Result<Resolver, Strin
         } else {
             std::env::var(name).ok()
         };
-        let value = found.map(Json::String).unwrap_or_else(|| default.clone());
-        if value.is_null() || dtype.is_none() {
-            return Ok(Value::from(value));
-        }
-        let text = match &value {
-            Json::String(s) => s.clone(),
-            Json::Bool(true) => "True".into(),
-            Json::Bool(false) => "False".into(),
-            other => other.to_string(),
+        let value = found.map_or_else(|| Value::from(default.clone()), Value::from);
+        let Some(dtype) = dtype.as_deref().filter(|_| !value.is_null()) else {
+            return Ok(value);
         };
-        crate::wire::decode_scalar(&format!("{text}::{}", dtype.as_deref().unwrap()))
-            .map_err(ResolverError::Load)
+        // Python tytx_decode(f"{value}::{dtype}"): str(value) of the value.
+        let text = value.tytx_value(&registry).map_err(ResolverError::Load)?;
+        crate::tytx_decode_text(&registry, &format!("{text}::{dtype}")).map_err(ResolverError::Load)
     });
     configure(r, kw)
 }

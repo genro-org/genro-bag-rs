@@ -1,6 +1,7 @@
 //! Passive lazy values. A resolver runs only on an explicit read.
 //! The node's static value and its resolver are separate, including for null values.
 use crate::{Attrs, Bag, BagNode, Value};
+use genro_tytx::Registry;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -252,8 +253,12 @@ impl Resolver {
         }
     }
 
+    /// registry: Python reads the module-level genro_tytx registry to convert
+    /// a loaded text into a Bag. A node read passes it; `resolve` has no
+    /// stored value and converts nothing.
     fn read(
         &mut self,
+        registry: Option<&Registry>,
         attributes: &Attrs,
         overrides: &Attrs,
         stored: Option<&mut Value>,
@@ -270,8 +275,8 @@ impl Resolver {
             self.options.parameters = params.clone();
         }
         let mut value = self.load(&params)?;
-        if self.as_bag && stored.is_some() {
-            if let Some(bag) = convert_inline(&value).filter(|b| !b.is_empty()) {
+        if let Some(registry) = registry.filter(|_| self.as_bag && stored.is_some()) {
+            if let Some(bag) = convert_inline(registry, &value).filter(|b| !b.is_empty()) {
                 value = Value::Bag(bag);
             }
         }
@@ -282,7 +287,7 @@ impl Resolver {
     }
 
     pub fn resolve(&mut self, overrides: &Attrs) -> ResultValue {
-        self.read(&Attrs::new(), overrides, None)
+        self.read(None, &Attrs::new(), overrides, None)
     }
 
     /// This is the resolver's own cache. Writable attached results live on their node.
@@ -361,7 +366,16 @@ impl Resolver {
 fn json_parameter(input: &Value) -> Result<serde_json::Value, String> {
     use serde_json::Value as Json;
     match input {
-        Value::Scalar(value) => Ok(value.clone()),
+        Value::Scalar(value) => match value {
+            genro_tytx::Value::Null => Ok(Json::Null),
+            genro_tytx::Value::Bool(b) => Ok(Json::Bool(*b)),
+            genro_tytx::Value::Int(i) => Ok(Json::from(*i)),
+            genro_tytx::Value::Float(f) => serde_json::Number::from_f64(*f)
+                .map(Json::Number)
+                .ok_or_else(|| "resolver parameters must be JSON data".into()),
+            genro_tytx::Value::Str(s) => Ok(Json::String(s.clone())),
+            _ => Err("resolver parameters must be JSON data".into()),
+        },
         Value::List(items) => items
             .iter()
             .map(json_parameter)
@@ -376,10 +390,10 @@ fn json_parameter(input: &Value) -> Result<serde_json::Value, String> {
     }
 }
 
-fn convert_inline(source: &Value) -> Option<Bag> {
-    fn add(target: &mut Bag, key: &str, v: &Value) -> Option<()> {
+fn convert_inline(registry: &Registry, source: &Value) -> Option<Bag> {
+    fn add(registry: &Registry, target: &mut Bag, key: &str, v: &Value) -> Option<()> {
         let value = match v {
-            Value::Object(_) => Value::Bag(convert_inline(v)?),
+            Value::Object(_) => Value::Bag(convert_inline(registry, v)?),
             v => v.clone(),
         };
         target.set_item(key, value).ok()
@@ -388,21 +402,27 @@ fn convert_inline(source: &Value) -> Option<Bag> {
     match source {
         Value::Object(map) => {
             for (k, v) in map {
-                add(&mut bag, k, v)?;
+                add(registry, &mut bag, k, v)?;
             }
         }
         Value::List(items) => {
             for (i, v) in items.iter().enumerate() {
-                add(&mut bag, &i.to_string(), v)?;
+                add(registry, &mut bag, &i.to_string(), v)?;
             }
         }
-        Value::Scalar(serde_json::Value::String(s)) => {
+        Value::Scalar(genro_tytx::Value::Str(s)) => {
             let s = s.trim();
             if s.starts_with('<') {
-                return Bag::from_xml(s).ok();
+                return Bag::from_xml(registry, s).ok();
             }
             if s.starts_with('{') || s.starts_with('[') {
-                return Bag::from_tytx(s).ok();
+                return Bag::from_tytx(
+                    registry,
+                    &genro_tytx::Encoded::Str(s.to_owned()),
+                    genro_tytx::Transport::Json,
+                    true,
+                )
+                .ok();
             }
             return None;
         }
@@ -431,9 +451,14 @@ impl BagNode {
         self.resolver.as_mut()
     }
 
-    pub fn resolve_value(&mut self, overrides: &Attrs) -> ResultValue {
+    pub fn resolve_value(&mut self, registry: &Registry, overrides: &Attrs) -> ResultValue {
         match &mut self.resolver {
-            Some(r) => r.read(&self.attrs, overrides, Some(&mut self.value)),
+            Some(r) => r.read(
+                Some(registry),
+                &self.attrs,
+                overrides,
+                Some(&mut self.value),
+            ),
             None => Ok(self.value.clone()),
         }
     }
@@ -445,11 +470,17 @@ mod tests;
 impl BagNode {
     pub(crate) fn with_resolved_value<T>(
         &mut self,
+        registry: &Registry,
         read: impl FnOnce(&mut Value) -> Result<T, ResolverError>,
     ) -> Result<T, ResolverError> {
         let mut temporary;
         let v = if let Some(resolver) = self.resolver.as_mut() {
-            temporary = resolver.read(&self.attrs, &Attrs::new(), Some(&mut self.value))?;
+            temporary = resolver.read(
+                Some(registry),
+                &self.attrs,
+                &Attrs::new(),
+                Some(&mut self.value),
+            )?;
             if !resolver.options.read_only {
                 &mut self.value
             } else {
@@ -461,56 +492,70 @@ impl BagNode {
         read(v)
     }
 
-    fn read_attributes(&mut self, query: &str) -> ResultValue {
-        fn get(attrs: &mut Attrs, name: &str) -> ResultValue {
-            match attrs.get_mut(name) {
+    /// The list branch of Python `get_value(_query_string=...)`: `?a`, `?a&b`
+    /// or a bare `?` (empty list: all attributes).
+    fn read_attributes(&mut self, parsed_qs: &[Value]) -> ResultValue {
+        fn get(attrs: &mut Attrs, name: &Value) -> ResultValue {
+            // Python looks up the decoded item: an item that is not a str
+            // matches no attribute.
+            match name.as_str().and_then(|name| attrs.get_mut(name)) {
                 Some(Value::Resolver(r)) => r.resolve(&Attrs::new()),
                 Some(v) => Ok(v.clone()),
-                None => Ok(Value::Scalar(serde_json::Value::Null)),
+                None => Ok(Value::default()),
             }
         }
-        if query.is_empty() {
-            let keys: Vec<_> = self.attrs.keys().cloned().collect();
-            let attrs: Result<Attrs, _> = keys
-                .into_iter()
-                .map(|k| Ok((k.clone(), get(&mut self.attrs, &k)?)))
-                .collect();
-            return attrs.map(Value::Object);
-        }
-        let mut keys = query.split('&').peekable();
-        let first = keys.next().unwrap();
-        if keys.peek().is_none() {
-            return get(&mut self.attrs, first);
-        }
-        std::iter::once(first)
-            .chain(keys)
-            .map(|k| get(&mut self.attrs, k))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::List)
-    }
-
-    fn read_query(&mut self, query: Option<&str>, overrides: &Attrs) -> ResultValue {
-        let Some(query) = query else {
-            return self.resolve_value(overrides);
+        let keys: Vec<Value> = if parsed_qs.is_empty() {
+            self.attrs.keys().map(|k| Value::from(k.as_str())).collect()
+        } else {
+            parsed_qs.to_vec()
         };
-        if !query.contains('=') {
-            return self.read_attributes(query);
+        let mut resolved = Vec::with_capacity(keys.len());
+        for k in &keys {
+            resolved.push(get(&mut self.attrs, k)?);
         }
-        if self.resolver.is_none() {
-            return Err(ResolverError::Query(
-                "cannot use kwargs syntax without resolver".into(),
+        if parsed_qs.is_empty() {
+            // bare '?' -> dict
+            return Ok(Value::Object(
+                keys.iter()
+                    .map(|k| k.as_str().unwrap_or_default().to_owned())
+                    .zip(resolved)
+                    .collect(),
             ));
         }
-        let mut params = overrides.clone();
-        for item in query.split('&') {
-            let (name, raw) = item
-                .split_once('=')
-                .ok_or_else(|| ResolverError::Query("mixed items with and without '='".into()))?;
-            let value =
-                crate::wire::decode_scalar(raw).map_err(|e| ResolverError::Query(e.to_string()))?;
-            params.insert(name.into(), value);
+        if keys.len() == 1 {
+            // ?a -> scalar
+            return Ok(resolved.remove(0));
         }
-        self.resolve_value(&params)
+        // ?a&b -> tuple
+        Ok(Value::List(resolved))
+    }
+
+    fn read_query(
+        &mut self,
+        registry: &Registry,
+        query: Option<&str>,
+        overrides: &Attrs,
+    ) -> ResultValue {
+        let Some(query) = query else {
+            return self.resolve_value(registry, overrides);
+        };
+        let parsed_qs = crate::tytx_decode_text(registry, &format!("{query}::QS"))
+            .map_err(ResolverError::Query)?;
+        match parsed_qs {
+            Value::List(parsed_qs) => self.read_attributes(&parsed_qs),
+            Value::Object(parsed_qs) => {
+                // Dict -> kwargs for resolver
+                if self.resolver.is_none() {
+                    return Err(ResolverError::Query(
+                        "cannot use kwargs syntax without resolver".into(),
+                    ));
+                }
+                let mut params = overrides.clone();
+                params.extend(parsed_qs);
+                self.resolve_value(registry, &params)
+            }
+            _ => unreachable!("from_qs gives a list or a dict"),
+        }
     }
 }
 
@@ -519,6 +564,7 @@ impl Bag {
     /// The final resolver receives overrides only for this read.
     pub fn resolve_item_with(
         &mut self,
+        registry: &Registry,
         path: &str,
         overrides: &Attrs,
     ) -> Result<Option<Value>, ResolverError> {
@@ -528,15 +574,20 @@ impl Bag {
         let (path, query) = path
             .split_once('?')
             .map_or((path, None), |(p, q)| (p, Some(q)));
-        self.resolve_segments(&crate::bag::split_path(path), query, overrides)
+        self.resolve_segments(registry, &crate::bag::split_path(path), query, overrides)
     }
 
-    pub fn resolve_item(&mut self, path: &str) -> Result<Option<Value>, ResolverError> {
-        self.resolve_item_with(path, &Attrs::new())
+    pub fn resolve_item(
+        &mut self,
+        registry: &Registry,
+        path: &str,
+    ) -> Result<Option<Value>, ResolverError> {
+        self.resolve_item_with(registry, path, &Attrs::new())
     }
 
     fn resolve_segments(
         &mut self,
+        registry: &Registry,
         segments: &[String],
         query: Option<&str>,
         overrides: &Attrs,
@@ -549,10 +600,10 @@ impl Bag {
         };
         let node = &mut self.nodes[index];
         if rest.is_empty() {
-            return node.read_query(query, overrides).map(Some);
+            return node.read_query(registry, query, overrides).map(Some);
         }
-        node.with_resolved_value(|v| match v {
-            Value::Bag(branch) => branch.resolve_segments(rest, query, overrides),
+        node.with_resolved_value(registry, |v| match v {
+            Value::Bag(branch) => branch.resolve_segments(registry, rest, query, overrides),
             _ => Ok(None),
         })
     }
