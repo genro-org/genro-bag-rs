@@ -1,11 +1,14 @@
-//! Python `BagSerializer` (bag/_serialize.py): to_tytx and to_json.
+//! Python `BagSerializer` (bag/_serialize.py): to_tytx, to_tytxl and to_json.
 //!
 //! The registry is the first argument: Python reads the module-level
 //! genro_tytx registry.
 use super::*;
 use crate::resolver_wire::{encode_attrs, encode_resolver};
-use crate::subtype_wire::{get_cls_marker, get_inherited_class, CLS_ATTRIBUTE};
-use genro_tytx::{to_tytx as tytx_encode, Encoded, Registry, Transport, Value as TytxValue};
+use crate::subtype_wire::{get_cls_marker, get_inherited_class, get_subtype_name, CLS_ATTRIBUTE};
+use crate::tytxl_wire::{encode_tytxl_line, META_KEY, TOTALROWS_KEY};
+use genro_tytx::{
+    to_tytx as tytx_encode, to_tytx_iter, Encoded, Registry, Transport, Value as TytxValue,
+};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -60,18 +63,13 @@ impl Bag {
     /// held in an attribute.
     ///
     /// transport: Transport::Json gives a str (.bag.json), Transport::Msgpack
-    /// gives bytes (.bag.mp). compact: false writes parent paths as arrays of
-    /// literal label segments, true writes numeric codes (0, 1, 2...).
+    /// gives bytes (.bag.mp). Parent paths are arrays of literal label
+    /// segments.
     ///
     /// Python also takes filename, sign_key and expires_in. Rust has no
     /// counterpart for them.
-    pub fn to_tytx(
-        &self,
-        registry: &Registry,
-        transport: Transport,
-        compact: bool,
-    ) -> Result<Encoded> {
-        let payload = self.to_tytx_payload(registry, compact)?;
+    pub fn to_tytx(&self, registry: &Registry, transport: Transport) -> Result<Encoded> {
+        let payload = self.to_tytx_payload(registry)?;
         let suffix = self.wire_class().suffix();
         match transport {
             Transport::Json => Ok(Encoded::Str(format!("{payload}::{suffix}"))),
@@ -84,32 +82,8 @@ impl Bag {
     }
 
     /// Registry hook: Bag rows without the outer type marker.
-    pub fn to_tytx_payload(&self, registry: &Registry, compact: bool) -> Result<String> {
-        let mut paths = compact.then(IndexMap::new);
-        let rows = self
-            .node_flattener(registry, paths.as_mut())?
-            .into_iter()
-            .map(|(parent, label, tag, value, attr)| {
-                Value::List(vec![
-                    Self::wire_value(&parent),
-                    Self::wire_value(&Value::from(label)),
-                    Self::wire_value(&tag.map_or_else(Value::default, Value::from)),
-                    value,
-                    Value::Object(attr),
-                ])
-            })
-            .collect();
-        let mut data = Attrs::from([("rows".to_owned(), Value::List(rows))]);
-        if let Some(paths) = paths {
-            let paths = paths
-                .into_iter()
-                .map(|(k, v): (usize, Vec<String>)| {
-                    let v = Value::List(v.into_iter().map(Value::from).collect());
-                    (k.to_string(), Self::wire_value(&v))
-                })
-                .collect();
-            data.insert("paths".to_owned(), Value::Object(paths));
-        }
+    pub fn to_tytx_payload(&self, registry: &Registry) -> Result<String> {
+        let mut data = Attrs::from([("rows".to_owned(), Value::List(self.tytx_rows(registry)?))]);
         let root_class = self.wire_class();
         let marker = get_cls_marker(
             registry,
@@ -129,6 +103,30 @@ impl Bag {
         )
         .map(Encoded::cast_str)
         .map_err(|e| e.to_string())
+    }
+
+    /// Return the rows of to_tytx and to_tytxl.
+    ///
+    /// The flattener quotes value and attr. Here wire_value quotes the
+    /// parent path, the label and the tag. The caller does the one TYTX
+    /// encoding of the row.
+    ///
+    /// Python yields the rows as tuples. Rust returns them in a Vec, each row
+    /// a list of five values.
+    fn tytx_rows(&self, registry: &Registry) -> Result<Vec<Value>> {
+        Ok(self
+            .node_flattener(registry)?
+            .into_iter()
+            .map(|(parent, label, tag, value, attr)| {
+                Value::List(vec![
+                    Self::wire_value(&parent),
+                    Self::wire_value(&Value::from(label)),
+                    Self::wire_value(&tag.map_or_else(Value::default, Value::from)),
+                    value,
+                    Value::Object(attr),
+                ])
+            })
+            .collect())
     }
 
     /// Quote literal suffix-like strings before the TYTX JSON hydration pass.
@@ -163,20 +161,10 @@ impl Bag {
     ///     - "::NN" for None values
     ///     - "::RSLV:<payload>" for a node's own resolver
     ///
-    /// path_registry: None gives a label-segment list as parent (normal
-    /// mode). A map gives a numeric code as parent (compact mode) and receives
-    /// the {code: full_path} mappings for branches.
+    /// The parent is a label-segment list, [] at the root.
     ///
     /// Python yields the tuples. Rust returns them in a Vec.
-    fn node_flattener(
-        &self,
-        registry: &Registry,
-        mut path_registry: Option<&mut IndexMap<usize, Vec<String>>>,
-    ) -> Result<Vec<FlatRow>> {
-        let compact = path_registry.is_some();
-        let mut path_to_code: HashMap<Vec<String>, usize> = HashMap::new();
-        let mut code_counter = 0;
-
+    fn node_flattener(&self, registry: &Registry) -> Result<Vec<FlatRow>> {
         fn nodes<'a>(bag: &'a Bag, prefix: &[String], out: &mut Vec<(Vec<String>, &'a BagNode)>) {
             for node in &bag.nodes {
                 let mut path = prefix.to_vec();
@@ -239,47 +227,73 @@ impl Bag {
                 attr.insert(CLS_ATTRIBUTE.to_owned(), Value::from(branch_cls));
             }
 
-            if compact {
-                let path_registry = path_registry
-                    .as_deref_mut()
-                    .expect("compact mode has a path registry");
-                let parent_ref = if parent_path.is_empty() {
-                    Value::default()
-                } else {
-                    path_to_code
-                        .get(parent_path)
-                        .map_or_else(Value::default, |code| Value::from(*code))
-                };
-                rows.push((
-                    parent_ref,
-                    node.label.clone(),
-                    node.node_tag.clone(),
-                    value,
-                    attr,
-                ));
-
-                if let Value::Bag(_) = node_value {
-                    path_to_code.insert(path.clone(), code_counter);
-                    path_registry.insert(code_counter, path.clone());
-                    code_counter += 1;
-                }
-            } else {
-                let parent = Value::List(
-                    parent_path
-                        .iter()
-                        .map(|s| Value::from(s.as_str()))
-                        .collect(),
-                );
-                rows.push((
-                    parent,
-                    node.label.clone(),
-                    node.node_tag.clone(),
-                    value,
-                    attr,
-                ));
-            }
+            let parent = Value::List(
+                parent_path
+                    .iter()
+                    .map(|s| Value::from(s.as_str()))
+                    .collect(),
+            );
+            rows.push((
+                parent,
+                node.label.clone(),
+                node.node_tag.clone(),
+                value,
+                attr,
+            ));
         }
         Ok(rows)
+    }
+
+    // ==================== to_tytxl ====================
+
+    /// Serialize the Bag as one `.tytxl` block, one line at a time.
+    ///
+    /// The block is a header `{"__cls":...}`, one row per node (the rows
+    /// of to_tytx), and a closing `{"__totalrows":N}`. Each line is
+    /// canonical JSON and ends with LF. See genro-bag `docs/bag/tytxl.md`.
+    ///
+    /// meta: Metadata for the header, written as `__meta` only when
+    /// given. Values are TYTX-typed.
+    ///
+    /// Errors: the root class has a TYTX suffix other than "X", or is not in
+    /// the subtype dictionary of "X". Also the resolver cases of to_tytx.
+    ///
+    /// Python yields the lines. Rust returns them in a Vec. Python also takes
+    /// sign_key and expires_in: Rust has no signing.
+    pub fn to_tytxl(&self, registry: &Registry, meta: Option<&Value>) -> Result<Vec<String>> {
+        let root_class = self.wire_class();
+        if root_class.suffix() != "X" {
+            return Err(format!(
+                "{} has TYTX suffix {}: only a root of suffix 'X' can be written as a .tytxl block",
+                root_class.name(),
+                TytxValue::Str(root_class.suffix().to_owned()).repr()
+            ));
+        }
+        let mut header = Attrs::from([(
+            CLS_ATTRIBUTE.to_owned(),
+            Value::from(get_subtype_name(registry, root_class)?),
+        )]);
+        if let Some(meta) = meta {
+            header.insert(META_KEY.to_owned(), meta.clone());
+        }
+        let mut lines = Vec::new();
+        for record in to_tytx_iter(registry, [Value::Object(header).tytx_value(registry)?]) {
+            lines.push(encode_tytxl_line(&record.map_err(|e| e.to_string())?)?);
+        }
+        let rows = self
+            .tytx_rows(registry)?
+            .iter()
+            .map(|row| row.tytx_value(registry))
+            .collect::<Result<Vec<_>>>()?;
+        let mut totalrows = 0;
+        for row in to_tytx_iter(registry, rows) {
+            lines.push(encode_tytxl_line(&row.map_err(|e| e.to_string())?)?);
+            totalrows += 1;
+        }
+        lines.push(encode_tytxl_line(&TytxValue::Dict(
+            [(TOTALROWS_KEY.to_owned(), TytxValue::Int(totalrows))].into(),
+        ))?);
+        Ok(lines)
     }
 
     // ==================== to_json ====================
@@ -314,7 +328,7 @@ impl Bag {
             .map(Encoded::cast_str)
             .map_err(|e| e.to_string());
         }
-        json_dumps(&result.tytx_value(registry)?)
+        json_dumps(&result.tytx_value(registry)?, true, (", ", ": "))
     }
 
     /// Convert a BagNode to a JSON-serializable dict.
@@ -362,11 +376,22 @@ fn packb_ext_type(code: i8, data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Python `json.dumps(value)` of the standard library: ", " and ": "
-/// separators, non-ASCII characters escaped. A value that is not JSON data
-/// is a TypeError.
-fn json_dumps(value: &TytxValue) -> Result<String> {
-    fn write(value: &TytxValue, out: &mut String) -> Result<()> {
+/// Python `json.dumps(value, ensure_ascii=..., separators=...)` of the
+/// standard library. ensure_ascii true escapes the non-ASCII characters as
+/// `\uXXXX`; false writes them as UTF-8. separators is (item separator,
+/// key separator). A value that is not JSON data is a TypeError.
+pub(crate) fn json_dumps(
+    value: &TytxValue,
+    ensure_ascii: bool,
+    separators: (&str, &str),
+) -> Result<String> {
+    fn write(
+        value: &TytxValue,
+        ensure_ascii: bool,
+        separators: (&str, &str),
+        out: &mut String,
+    ) -> Result<()> {
+        let (item_separator, key_separator) = separators;
         match value {
             TytxValue::Null => out.push_str("null"),
             TytxValue::Bool(true) => out.push_str("true"),
@@ -379,7 +404,7 @@ fn json_dumps(value: &TytxValue) -> Result<String> {
             TytxValue::Float(f) => out.push_str(&genro_tytx::pystd::float_repr(*f)),
             TytxValue::Str(s) => {
                 for c in serde_json::Value::String(s.clone()).to_string().chars() {
-                    if c.is_ascii() {
+                    if c.is_ascii() || !ensure_ascii {
                         out.push(c);
                     } else {
                         for unit in c.encode_utf16(&mut [0; 2]) {
@@ -392,9 +417,9 @@ fn json_dumps(value: &TytxValue) -> Result<String> {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
-                        out.push_str(", ");
+                        out.push_str(item_separator);
                     }
-                    write(item, out)?;
+                    write(item, ensure_ascii, separators, out)?;
                 }
                 out.push(']');
             }
@@ -402,11 +427,11 @@ fn json_dumps(value: &TytxValue) -> Result<String> {
                 out.push('{');
                 for (index, (k, v)) in fields.iter().enumerate() {
                     if index > 0 {
-                        out.push_str(", ");
+                        out.push_str(item_separator);
                     }
-                    write(&TytxValue::Str(k.clone()), out)?;
-                    out.push_str(": ");
-                    write(v, out)?;
+                    write(&TytxValue::Str(k.clone()), ensure_ascii, separators, out)?;
+                    out.push_str(key_separator);
+                    write(v, ensure_ascii, separators, out)?;
                 }
                 out.push('}');
             }
@@ -420,6 +445,6 @@ fn json_dumps(value: &TytxValue) -> Result<String> {
         Ok(())
     }
     let mut out = String::new();
-    write(value, &mut out)?;
+    write(value, ensure_ascii, separators, &mut out)?;
     Ok(out)
 }

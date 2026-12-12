@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from genro_bag import Bag
 
-action, transport, compact = sys.argv[1:]
+action, transport = sys.argv[1:]
 if action == 'records':
     bag = Bag.from_tytx(sys.stdin.buffer.read())
     encoded = bag.to_json(typed=transport != 'untyped')
@@ -22,7 +22,7 @@ if action in ('produce-class', 'check-class'):
         bag.set_item('same', Source())
         bag.set_item('plain', Bag())
         bag.set_item('values', [Source({'x': 3})])
-        out = bag.to_tytx(transport, compact=compact == 'true')
+        out = bag.to_tytx(transport)
         sys.stdout.buffer.write(out.encode() if isinstance(out, str) else out)
     else:
         bag = Bag.from_tytx(sys.stdin.buffer.read(), transport=transport)
@@ -61,5 +61,5 @@ else:
     assert bag['javascript'] == 'from JS::T'
     assert bag['rust'] == 'from Rust::T'
     sys.exit(0)
-encoded = bag.to_tytx(transport, compact=compact == 'true')
+encoded = bag.to_tytx(transport)
 sys.stdout.buffer.write(encoded.encode() if isinstance(encoded, str) else encoded)

@@ -4,6 +4,7 @@ pub mod events;
 pub mod resolver;
 pub mod resolver_wire;
 pub mod subtype_wire;
+pub mod tytxl_wire;
 pub use bag::{Attrs, Bag, BagError, BagNode, QueryCell, QueryOptions, Value, WriteOptions};
 pub use subtype_wire::BagClass;
 pub mod xml;
@@ -54,8 +55,7 @@ fn bag_payload_serializer() -> Serializer {
                 bag.type_name()
             ))
         })?;
-        bag.to_tytx_payload(registry, false)
-            .map_err(Error::ValueError)
+        bag.to_tytx_payload(registry).map_err(Error::ValueError)
     })
 }
 

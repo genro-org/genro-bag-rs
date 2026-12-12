@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-const [jsRoot, transport, compact] = process.argv.slice(2);
+const [jsRoot, transport] = process.argv.slice(2);
 const {Bag} = await import(pathToFileURL(path.join(jsRoot, 'src', 'index.js')));
 const input = fs.readFileSync(0);
 if (transport === 'records') {
@@ -26,7 +26,7 @@ if (transport.startsWith('class-')) {
     assert.equal(bag.getItem('plain').constructor,Bag);
     assert.equal(bag.getItem('values')[0].constructor,Source);
     bag.setItem('plain.from_js',71);
-    process.stdout.write(bag.toTytx(format, compact === 'true'));
+    process.stdout.write(bag.toTytx(format));
     process.exit(0);
 }
 if (transport === 'duplicates') {
@@ -43,4 +43,4 @@ assert.equal(bag.getNode('order.quantity').nodeTag, 'line');
 assert.equal(bag.getItem('rust'), 'from Rust::T');
 assert(bag.getItem('empty') instanceof Bag);
 bag.setItem('javascript', 'from JS::T');
-process.stdout.write(bag.toTytx(transport, compact === 'true'));
+process.stdout.write(bag.toTytx(transport));
