@@ -363,8 +363,7 @@ fn structured_json_matches_reference_exports() {
         let expected = bag.to_json(&registry, true).unwrap();
         assert_eq!(expected.as_bytes(), reference(data, "typed"));
         let mut node = Command::new("node");
-        node.arg(scripts.join("tytx.mjs"))
-            .args([&js, "records"]);
+        node.arg(scripts.join("tytx.mjs")).args([&js, "records"]);
         assert_eq!(expected.as_bytes(), run(node, data.as_bytes()));
     }
     assert_eq!(
