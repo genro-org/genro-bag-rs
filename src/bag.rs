@@ -708,3 +708,4 @@ pub use query::{QueryCell, QueryOptions};
 mod numeric;
 mod parse;
 mod serialize;
+pub(crate) use serialize::json_dumps;

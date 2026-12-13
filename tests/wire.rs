@@ -19,39 +19,32 @@ fn read(registry: &Registry, text: &str) -> Result<Bag, String> {
     Bag::from_tytx(registry, &Encoded::from(text), Transport::Json, true)
 }
 
-fn write(registry: &Registry, bag: &Bag, compact: bool) -> String {
-    bag.to_tytx(registry, Transport::Json, compact)
-        .unwrap()
-        .cast_str()
+fn write(registry: &Registry, bag: &Bag) -> String {
+    bag.to_tytx(registry, Transport::Json).unwrap().cast_str()
 }
 
 fn read_msgpack(registry: &Registry, bytes: &[u8]) -> Result<Bag, String> {
     Bag::from_tytx(registry, &Encoded::from(bytes), Transport::Msgpack, true)
 }
 
-fn write_msgpack(registry: &Registry, bag: &Bag, compact: bool) -> Vec<u8> {
-    match bag.to_tytx(registry, Transport::Msgpack, compact).unwrap() {
+fn write_msgpack(registry: &Registry, bag: &Bag) -> Vec<u8> {
+    match bag.to_tytx(registry, Transport::Msgpack).unwrap() {
         Encoded::Bytes(bytes) => bytes,
         Encoded::Str(_) => panic!("msgpack gives bytes"),
     }
 }
 
 #[test]
-fn typed_rows_literals_duplicate_branches_and_compact_references() {
+fn typed_rows_literals_and_duplicate_branches() {
     let source = r#"{"rows":[[[],"a.b::D::T","group","::X",{}],[["a.b::D::T"],"v",null,"::X::T",{}],[[],"a.b::D::T",null,"::X",{}],[["a.b::D::T"],"v",null,"12.00::N",{"literal":"::D::T","list":[true,2,{"v":"2024-01-20::D"}]}],[[],"nothing",null,"::NN",{}]]}::JS::X"#;
     let registry = registry();
     let bag = read(&registry, source).unwrap();
     let expected = r#"{"rows":[[[],"a.b::D::T",null,"::X",{}],[["a.b::D::T"],"v",null,"12.00::N",{"literal":"::D::T","list":[true,2,{"v":"2024-01-20::D"}]}],[[],"nothing",null,"::NN",{}]]}::JS::X"#;
-    assert_eq!(write(&registry, &bag, false), expected);
-    let compact = write(&registry, &bag, true);
-    assert!(compact.contains(r#""paths":{"0":["a.b::D::T"]}"#));
-    assert_eq!(read(&registry, &compact).unwrap(), bag);
-    for compact in [false, true] {
-        assert_eq!(
-            read_msgpack(&registry, &write_msgpack(&registry, &bag, compact)).unwrap(),
-            bag
-        );
-    }
+    assert_eq!(write(&registry, &bag), expected);
+    assert_eq!(
+        read_msgpack(&registry, &write_msgpack(&registry, &bag)).unwrap(),
+        bag
+    );
 }
 
 #[test]
@@ -136,38 +129,34 @@ fn python_rust_javascript_rust_python() {
     let js = std::env::var("GENRO_BAG_JS").expect("set GENRO_BAG_JS");
     let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/interop");
     for transport in ["json", "msgpack"] {
-        for compact in [false, true] {
-            let flag = compact.to_string();
-            let py = |action: &str| {
-                let mut cmd = Command::new(&python);
-                cmd.env("PYTHONDONTWRITEBYTECODE", "1")
-                    .arg(scripts.join("tytx.py"))
-                    .args([action, transport, &flag]);
-                cmd
-            };
-            let registry = registry();
-            let read = |bytes: Vec<u8>| {
-                if transport == "json" {
-                    read(&registry, std::str::from_utf8(&bytes).unwrap())
-                } else {
-                    read_msgpack(&registry, &bytes)
-                }
-            };
-            let write = |b: &Bag| -> Result<Vec<u8>, String> {
-                if transport == "msgpack" {
-                    Ok(write_msgpack(&registry, b, compact))
-                } else {
-                    Ok(write(&registry, b, compact).into_bytes())
-                }
-            };
-            let mut bag = read(run(py("produce"), &[])).unwrap();
-            bag.append_node(BagNode::new("rust", "from Rust::T"));
-            let mut node = Command::new("node");
-            node.arg(scripts.join("tytx.mjs"))
-                .args([&js, transport, &flag]);
-            let back = read(run(node, &write(&bag).unwrap())).unwrap();
-            run(py("check"), &write(&back).unwrap());
-        }
+        let py = |action: &str| {
+            let mut cmd = Command::new(&python);
+            cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+                .arg(scripts.join("tytx.py"))
+                .args([action, transport]);
+            cmd
+        };
+        let registry = registry();
+        let read = |bytes: Vec<u8>| {
+            if transport == "json" {
+                read(&registry, std::str::from_utf8(&bytes).unwrap())
+            } else {
+                read_msgpack(&registry, &bytes)
+            }
+        };
+        let write = |b: &Bag| -> Result<Vec<u8>, String> {
+            if transport == "msgpack" {
+                Ok(write_msgpack(&registry, b))
+            } else {
+                Ok(write(&registry, b).into_bytes())
+            }
+        };
+        let mut bag = read(run(py("produce"), &[])).unwrap();
+        bag.append_node(BagNode::new("rust", "from Rust::T"));
+        let mut node = Command::new("node");
+        node.arg(scripts.join("tytx.mjs")).args([&js, transport]);
+        let back = read(run(node, &write(&bag).unwrap())).unwrap();
+        run(py("check"), &write(&back).unwrap());
     }
 }
 
@@ -195,7 +184,7 @@ fn replaced_branch_ids_are_never_rebound_to_new_content() {
     let input = r#"{"rows":[[[],"a",null,"::X",{}],[["a"],"b",null,"::X",{}],[[],"a",null,"::X",{}],[["a","b"],"v",null,42,{}]]}::X"#;
     let registry = registry();
     assert_eq!(
-        write(&registry, &read(&registry, input).unwrap(), false),
+        write(&registry, &read(&registry, input).unwrap()),
         r#"{"rows":[[[],"a",null,"::X",{}]]}::X"#
     );
 }
@@ -207,24 +196,20 @@ fn duplicate_tytx_labels_follow_python() {
     let js = std::env::var("GENRO_BAG_JS").expect("set GENRO_BAG_JS");
     let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/interop");
     let raw = r#"{"rows":[[[],"dup",null,"first",{}],[[],"between",null,0,{}],[[],"dup",null,"last",{}]]}::X"#;
-    let compact = r#"{"rows":[[null,"dup",null,"first",{}],[null,"between",null,0,{}],[null,"dup",null,"last",{}]],"paths":{}}::X"#;
-    for input in [raw, compact] {
-        let mut py = Command::new(&python);
-        py.env("PYTHONDONTWRITEBYTECODE", "1")
-            .arg(scripts.join("tytx.py"))
-            .args(["duplicates", "json", "false"]);
-        let python_result = run(py, input.as_bytes());
-        let mut node = Command::new("node");
-        node.arg(scripts.join("tytx.mjs"))
-            .args([&js, "duplicates", "false"]);
-        let js_result = run(node, input.as_bytes());
-        let registry = registry();
-        assert_eq!(
-            write(&registry, &read(&registry, input).unwrap(), false).as_bytes(),
-            python_result
-        );
-        assert_eq!(js_result, raw.as_bytes());
-    }
+    let mut py = Command::new(&python);
+    py.env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(scripts.join("tytx.py"))
+        .args(["duplicates", "json"]);
+    let python_result = run(py, raw.as_bytes());
+    let mut node = Command::new("node");
+    node.arg(scripts.join("tytx.mjs")).args([&js, "duplicates"]);
+    let js_result = run(node, raw.as_bytes());
+    let registry = registry();
+    assert_eq!(
+        write(&registry, &read(&registry, raw).unwrap()).as_bytes(),
+        python_result
+    );
+    assert_eq!(js_result, raw.as_bytes());
 }
 
 #[test]
@@ -277,11 +262,9 @@ fn subclass_registry_multiple_suffixes_and_inherited_classes() {
             .wire_class(),
         &page
     );
-    assert_eq!(write(&registry, &bag, false), data);
-    for compact in [true, false] {
-        let packed = write_msgpack(&registry, &bag, compact);
-        assert_eq!(read_msgpack(&registry, &packed).unwrap(), bag);
-    }
+    assert_eq!(write(&registry, &bag), data);
+    let packed = write_msgpack(&registry, &bag);
+    assert_eq!(read_msgpack(&registry, &packed).unwrap(), bag);
     let bad = r#"{"rows":[[[],"v",null,1,{"__cls":"Page"}]]}::X"#;
     assert!(read(&registry, bad).is_err());
     assert!(register_bag_type(&mut registry, &BagClass::subclass("Date", "D")).is_err());
@@ -297,34 +280,31 @@ fn subclass_round_trip_python_rust_js_rust_python() {
     let source = BagClass::subclass("Source", "X");
     register_subtype(&mut registry, "X", source.cls(), None).unwrap();
     for transport in ["json", "msgpack"] {
-        for compact in [true, false] {
-            let flag = compact.to_string();
-            let py = |action: &str| {
-                let mut cmd = Command::new(&python);
-                cmd.env("PYTHONDONTWRITEBYTECODE", "1")
-                    .arg(scripts.join("tytx.py"))
-                    .args([action, transport, &flag]);
-                cmd
+        let py = |action: &str| {
+            let mut cmd = Command::new(&python);
+            cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+                .arg(scripts.join("tytx.py"))
+                .args([action, transport]);
+            cmd
+        };
+        let convert = |bytes: &[u8]| {
+            let bag = if transport == "json" {
+                read(&registry, std::str::from_utf8(bytes).unwrap()).unwrap()
+            } else {
+                read_msgpack(&registry, bytes).unwrap()
             };
-            let convert = |bytes: &[u8]| {
-                let bag = if transport == "json" {
-                    read(&registry, std::str::from_utf8(bytes).unwrap()).unwrap()
-                } else {
-                    read_msgpack(&registry, bytes).unwrap()
-                };
-                assert_eq!(bag.wire_class(), &source);
-                if transport == "json" {
-                    write(&registry, &bag, compact).into_bytes()
-                } else {
-                    write_msgpack(&registry, &bag, compact)
-                }
-            };
-            let mut node = Command::new("node");
-            node.arg(scripts.join("tytx.mjs"))
-                .args([&js, &format!("class-{transport}"), &flag]);
-            let back = run(node, &convert(&run(py("produce-class"), &[])));
-            run(py("check-class"), &convert(&back));
-        }
+            assert_eq!(bag.wire_class(), &source);
+            if transport == "json" {
+                write(&registry, &bag).into_bytes()
+            } else {
+                write_msgpack(&registry, &bag)
+            }
+        };
+        let mut node = Command::new("node");
+        node.arg(scripts.join("tytx.mjs"))
+            .args([&js, &format!("class-{transport}")]);
+        let back = run(node, &convert(&run(py("produce-class"), &[])));
+        run(py("check-class"), &convert(&back));
     }
 }
 
@@ -374,7 +354,7 @@ fn structured_json_matches_reference_exports() {
         let mut cmd = Command::new(&python);
         cmd.env("PYTHONDONTWRITEBYTECODE", "1")
             .arg(scripts.join("tytx.py"))
-            .args(["records", mode, "false"]);
+            .args(["records", mode]);
         run(cmd, data.as_bytes())
     };
     let registry = registry();
@@ -383,8 +363,7 @@ fn structured_json_matches_reference_exports() {
         let expected = bag.to_json(&registry, true).unwrap();
         assert_eq!(expected.as_bytes(), reference(data, "typed"));
         let mut node = Command::new("node");
-        node.arg(scripts.join("tytx.mjs"))
-            .args([&js, "records", "false"]);
+        node.arg(scripts.join("tytx.mjs")).args([&js, "records"]);
         assert_eq!(expected.as_bytes(), run(node, data.as_bytes()));
     }
     assert_eq!(
@@ -416,5 +395,5 @@ fn bag_serializer_error_goes_up_through_genro_tytx() {
     assert!(error.to_string().contains("__cls"), "{error}");
     let mut outer = Bag::new();
     outer.set_item("values", value).unwrap();
-    assert!(outer.to_tytx(&registry, Transport::Json, false).is_err());
+    assert!(outer.to_tytx(&registry, Transport::Json).is_err());
 }
