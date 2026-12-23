@@ -1,0 +1,40 @@
+name: GenRoBag XML interoperability
+on:
+  push:
+    branches: [ci/document-xml-070]
+permissions:
+  contents: read
+jobs:
+  documents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo -V
+          (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 1; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo tree | grep -E 'genro-'
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --example legacy_xml
+          sha256sum target/debug/examples/legacy_xml
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: |
+          python -m pip install --quiet genro-bag genropy
+          python -m pip list | grep -i genro
+          npm install --no-audit --no-fund --package-lock=false @genrojs/bag
+          npm ls @genrojs/bag
+          python tests/interop/document.py
+          node tests/interop/document.mjs

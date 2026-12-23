@@ -74,3 +74,12 @@ The `genro-tytx` crate lists its differences from Python in its README. These di
 ## Full-parity acceptance
 
 Use the upstream Python `tests/spec` and subtype tests and the JavaScript contract and cross-language suites as the inventory. For each applicable public case, record either a passing Rust behavioral comparison or an explicit runtime divergence with the Python result verified. Portability of a wire descriptor does not by itself demonstrate the behavior of the corresponding executable class. Passing the current Rust suite establishes only the cases it exercises.
+
+### GenRoBag documents
+
+`Bag::to_legacy_xml()` emits one GenRoBag root and Python legacy type markers.
+The ordinary `to_xml()` method still emits fragments. The cross-runtime test
+passes Python documents through Rust and compares typed Python values and
+the fragments read by JavaScript. JS 0.15.0 reads the wrapper and emits
+fragments with type attributes. It does not emit the enclosing document.
+Binary, compound scalar and custom values are outside this XML writer.

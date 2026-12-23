@@ -24,6 +24,21 @@ impl Bag {
             Ok(Bag::from_nodes(vec![read_node(registry, element, false)?]))
         }
     }
+    /// A complete GenRoBag document for Python legacy_mode=True.
+    /// Keep ordinary XML fragment serialization independent of this format.
+    pub fn to_legacy_xml(&self) -> Result<String, String> {
+        let mut out = String::from("<?xml version='1.0' encoding='UTF-8'?>\n<GenRoBag>");
+        let options = XmlOptions {
+            self_closed_tags: Some(&[]),
+            ..Default::default()
+        };
+        for node in self.nodes() {
+            write_node(node, &mut out, &options, &[], 0, false, true)?;
+        }
+        out.push_str("</GenRoBag>");
+        Ok(out)
+    }
+
     /// Emit the ordered top-level elements without a wrapper.
     pub fn to_xml(&self) -> Result<String, String> {
         self.to_xml_with(&XmlOptions::default())
@@ -38,7 +53,7 @@ impl Bag {
             if i > 0 && opts.pretty {
                 text.push('\n');
             }
-            write_node(node, &mut text, opts, &[], 0, opts.pretty)?;
+            write_node(node, &mut text, opts, &[], 0, opts.pretty, false)?;
         }
         Ok(text)
     }
@@ -167,6 +182,29 @@ fn scalar_text(value: &Value) -> Result<String, String> {
         _ => Err("compound scalar is not representable as ordinary XML text".into()),
     }
 }
+// XML type names follow the GenroPy catalog, including DH and BAG.
+fn legacy_scalar(value: &Value) -> Result<(String, &'static str), String> {
+    use genro_tytx::Value as T;
+    let Value::Scalar(v) = value else {
+        return Err("Expected an XML scalar".into());
+    };
+    let dtype = match v {
+        T::Null => return Ok((String::new(), "NN")),
+        T::Str(_) => "T",
+        T::Int(_) => "L",
+        T::Bool(_) => "B",
+        T::Float(x) if x.is_finite() => "R",
+        T::Decimal(_) => "N",
+        T::Date(_) => "D",
+        T::Time(_) => "H",
+        T::DateTime(_) | T::NaiveDateTime(_) => {
+            return Ok((v.to_string().replacen(' ', "T", 1), "DH"))
+        }
+        _ => return Err("Unsupported GenRoBag XML scalar".into()),
+    };
+    Ok((v.to_string(), dtype))
+}
+
 fn write_node<'a>(
     node: &'a BagNode,
     out: &mut String,
@@ -174,6 +212,7 @@ fn write_node<'a>(
     inherited: &[&'a str],
     depth: usize,
     pretty: bool,
+    legacy: bool,
 ) -> Result<(), String> {
     let original = node
         .xml_tag
@@ -220,13 +259,39 @@ fn write_node<'a>(
         attr(out, "_resolver", &resolver.to_wire_string()?)?;
     }
     for (key, value) in &node.attrs {
-        if !value.is_null() {
+        if legacy {
+            if matches!(key.as_str(), "_T" | "_tag" | "_resolver") {
+                return Err(format!("Reserved XML attribute {key}"));
+            }
+            let (mut text, dtype) = legacy_scalar(value)?;
+            if dtype != "T" || text.contains("::") {
+                text.push_str("::");
+                text.push_str(dtype);
+            }
+            attr(out, key, &text)?;
+        } else if !value.is_null() {
             attr(out, key, &scalar_text(value)?)?;
         }
     }
+    let body = match &node.value {
+        Value::Bag(bag) => {
+            if legacy && bag.is_empty() {
+                attr(out, "_T", "BAG")?;
+            }
+            None
+        }
+        v if legacy => {
+            let (text, dtype) = legacy_scalar(v)?;
+            if dtype != "T" {
+                attr(out, "_T", dtype)?;
+            }
+            Some(text)
+        }
+        v => Some(scalar_text(v)?),
+    };
     let empty = match &node.value {
         Value::Bag(bag) => bag.is_empty(),
-        v => scalar_text(v)?.is_empty(),
+        _ => body.as_deref() == Some(""),
     };
     if empty
         && opts
@@ -244,7 +309,7 @@ fn write_node<'a>(
                 if indent {
                     out.push('\n');
                 }
-                write_node(child, out, opts, &namespaces, depth + 1, indent)?;
+                write_node(child, out, opts, &namespaces, depth + 1, indent, legacy)?;
             }
             if indent {
                 out.push('\n');
@@ -253,7 +318,7 @@ fn write_node<'a>(
                 }
             }
         } else {
-            out.push_str(&escape(&scalar_text(&node.value)?, false)?);
+            out.push_str(&escape(body.as_deref().expect("scalar"), false)?);
         }
     }
     out.push_str("</");

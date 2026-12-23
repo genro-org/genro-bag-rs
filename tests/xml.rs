@@ -95,3 +95,32 @@ fn pretty_xml_respects_space_preserve_and_empty_tag_policy() {
         .unwrap();
     assert_eq!(xml,"<?xml version='1.0' encoding='UTF-8'?>\n<root>\n  <group xml:space=\"preserve\"><a>x</a><b>y</b></group>\n  <empty></empty>\n</root>");
 }
+
+#[test]
+fn legacy_document_preserves_types_and_ordinary_fragments() {
+    let r = registry();
+    let input = r#"<GenRoBag><title>A &amp; B</title><n _T="L" price="12.50::N">0</n><date _T="D">2026-12-23</date><f _T="B">False</f><empty _T="BAG"/><missing _T="NN"/><branch><text>hello::D</text></branch></GenRoBag>"#;
+    let data = Bag::from_xml(&r, input).unwrap();
+    let ordinary = data.to_xml().unwrap();
+    let xml = data.to_legacy_xml().unwrap();
+    assert!(xml.contains("<date _T=\"D\">2026-12-23</date>"));
+    assert!(xml.contains("<n price=\"12.50::N\" _T=\"L\">0</n>"));
+    assert_eq!(
+        Bag::from_xml(&r, &xml).unwrap().to_legacy_xml().unwrap(),
+        xml
+    );
+    assert_eq!(data.to_xml().unwrap(), ordinary);
+    assert!(!ordinary.contains("GenRoBag"));
+}
+
+#[test]
+fn legacy_writer_marks_native_values() {
+    let mut data = Bag::new();
+    data.set_item("count", 42_i64).unwrap();
+    data.set_item("ok", false).unwrap();
+    data.set_item("nothing", Value::default()).unwrap();
+    let xml = data.to_legacy_xml().unwrap();
+    assert!(xml.contains("<count _T=\"L\">42</count>"));
+    assert!(xml.contains("<ok _T=\"B\">False</ok>"));
+    assert!(xml.contains("<nothing _T=\"NN\"></nothing>"));
+}
