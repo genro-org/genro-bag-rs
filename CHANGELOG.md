@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### Added
+
+- `Bag::to_legacy_xml()` writes a complete GenRoBag document with typed
+  values, nested Bags and the original labels of XML elements. The existing
+  `to_xml()` fragment writer is unchanged.
+- Cross-runtime checks cover Python document round trips and JavaScript reads.
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed
@@ -28,5 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 First release.
 
-[Unreleased]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/genro-org/genro-bag-rs/compare/v0.1.0...v0.2.0

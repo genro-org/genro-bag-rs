@@ -18,6 +18,12 @@ assert_eq!(restored.get_item(&registry, "order.quantity")?, Some(Value::from(3))
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## GenRoBag XML
+
+Use `bag.to_legacy_xml()?` to save a typed document for Python's
+`Bag.from_xml(..., legacy_mode=True)`. Read it with `Bag::from_xml(&registry, &xml)?`.
+For ordinary XML fragments, use `bag.to_xml()?`.
+
 ## TYTX through genro-tytx
 
 This crate uses the `genro-tytx` crate for TYTX, as Python `genro-bag` uses Python `genro-tytx`. The crate re-exports it as `genro_bag::genro_tytx`.
