@@ -214,11 +214,14 @@ fn write_node<'a>(
     pretty: bool,
     legacy: bool,
 ) -> Result<(), String> {
-    let original = node
-        .xml_tag
-        .as_deref()
-        .or(node.node_tag.as_deref())
-        .unwrap_or(&node.label);
+    let original = if legacy {
+        node.label.as_str()
+    } else {
+        node.xml_tag
+            .as_deref()
+            .or(node.node_tag.as_deref())
+            .unwrap_or(&node.label)
+    };
     let mut namespaces = inherited.to_vec();
     namespaces.extend(node.attrs.keys().filter_map(|k| k.strip_prefix("xmlns:")));
     let qualified = original

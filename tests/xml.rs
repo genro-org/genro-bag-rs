@@ -124,3 +124,16 @@ fn legacy_writer_marks_native_values() {
     assert!(xml.contains("<ok _T=\"B\">False</ok>"));
     assert!(xml.contains("<nothing _T=\"NN\"></nothing>"));
 }
+
+#[test]
+fn legacy_tag_keeps_original_label_after_read_and_save() {
+    let r = registry();
+    let data = Bag::from_xml(
+        &r,
+        r#"<GenRoBag><not_key _tag="not-key">hello</not_key></GenRoBag>"#,
+    )
+    .unwrap();
+    let xml = data.to_legacy_xml().unwrap();
+    let saved = Bag::from_xml(&r, &xml).unwrap();
+    assert_eq!(saved.nodes()[0].label, "not-key");
+}
