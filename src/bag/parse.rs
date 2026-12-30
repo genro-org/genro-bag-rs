@@ -349,12 +349,14 @@ impl TytxRowLoader {
         built.resize_with(self.bags.len(), || None);
         for (index, (class, slot)) in self.bags.into_iter().enumerate().rev() {
             let mut bag = Bag::with_class(class);
+            let mut nodes = Vec::with_capacity(slot.len());
             for (mut node, child) in slot.into_values() {
                 if let Some(child) = child {
                     node.value = Value::Bag(built[child].take().expect("child Bag built"));
                 }
-                bag.nodes.push(node);
+                nodes.push(node);
             }
+            bag.nodes = nodes.into();
             built[index] = Some(bag);
         }
         built[0].take().expect("root Bag built")

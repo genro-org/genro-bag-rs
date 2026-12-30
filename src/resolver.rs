@@ -598,7 +598,7 @@ impl Bag {
         let Some(index) = self.node_index(first) else {
             return Ok(None);
         };
-        let node = &mut self.nodes[index];
+        let node = self.nodes.content_mut(index);
         if rest.is_empty() {
             return node.read_query(registry, query, overrides).map(Some);
         }

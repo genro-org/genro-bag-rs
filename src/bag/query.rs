@@ -98,7 +98,7 @@ impl Bag {
         case_insensitive: bool,
         deep_first: bool,
     ) -> Option<&BagNode> {
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             if let Some(attr) = node.attrs.get(key) {
                 let matches = match (value, attr) {
                     (None, _) => true,
@@ -159,7 +159,7 @@ impl Bag {
             prefix: &str,
             output: &mut Vec<(String, Value)>,
         ) -> Result<(), crate::resolver::ResolverError> {
-            for node in &mut bag.nodes {
+            for node in bag.nodes.iter_mut() {
                 let path = if prefix.is_empty() {
                     node.label.clone()
                 } else {
@@ -203,7 +203,7 @@ impl Bag {
         visit: &mut impl FnMut(&str, &'a BagNode) -> bool,
         deep: bool,
     ) -> bool {
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             let path = if prefix.is_empty() {
                 node.label.clone()
             } else {

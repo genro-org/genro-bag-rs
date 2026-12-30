@@ -85,7 +85,7 @@ impl ResolverRegistry {
             b: &mut Bag,
             visit: &mut impl FnMut(&mut Resolver) -> Result<(), String>,
         ) -> Result<(), String> {
-            for n in &mut b.nodes {
+            for n in b.nodes.iter_mut() {
                 if let Some(r) = &mut n.resolver {
                     if matches!(r.source, Source::Opaque(_)) {
                         visit(r)?;

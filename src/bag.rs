@@ -1,4 +1,5 @@
 //! The ordered Bag data model. Paths address nodes, or named attributes of nodes.
+use self::container::BagNodeContainer;
 use crate::events::Listeners;
 use crate::resolver::Resolver;
 use indexmap::IndexMap;
@@ -178,7 +179,7 @@ impl BagNode {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Bag {
-    pub(crate) nodes: Vec<BagNode>,
+    pub(crate) nodes: BagNodeContainer,
     pub(crate) listeners: Listeners,
     pub(crate) wire_class: crate::subtype_wire::BagClass,
 }
@@ -268,12 +269,15 @@ impl Bag {
         &self.wire_class
     }
     pub fn from_nodes(nodes: Vec<BagNode>) -> Self {
-        let mut ordered = IndexMap::with_capacity(nodes.len());
+        let mut ordered = BagNodeContainer::with_capacity(nodes.len());
         for node in nodes {
-            ordered.insert(node.label.clone(), node);
+            match ordered.label_position(&node.label) {
+                Some(index) => *ordered.content_mut(index) = node,
+                None => ordered.push(node),
+            }
         }
         Self {
-            nodes: ordered.into_values().collect(),
+            nodes: ordered,
             ..Default::default()
         }
     }
@@ -297,7 +301,7 @@ impl Bag {
     }
 
     pub(crate) fn node_index(&self, key: &str) -> Option<usize> {
-        if let Some(pos) = self.nodes.iter().position(|n| n.label == key) {
+        if let Some(pos) = self.nodes.label_position(key) {
             return Some(pos);
         }
         let selector = key.strip_prefix('#')?;
@@ -334,10 +338,10 @@ impl Bag {
         let mut bag = self;
         for segment in parents {
             let i = bag.node_index(segment)?;
-            bag = bag.nodes[i].value.as_bag_mut()?;
+            bag = bag.nodes.content_mut(i).value.as_bag_mut()?;
         }
         let i = bag.node_index(label)?;
-        bag.nodes.get_mut(i)
+        Some(bag.nodes.expose(i))
     }
 
     /// Static owned snapshot. Use resolve_item to run a resolver on a dynamic read.
@@ -390,7 +394,11 @@ impl Bag {
     }
     fn at_mut(&mut self, branch: &[usize]) -> &mut Bag {
         branch.iter().fold(self, |b, &i| {
-            b.nodes[i].value.as_bag_mut().expect("resolved Bag path")
+            b.nodes
+                .content_mut(i)
+                .value
+                .as_bag_mut()
+                .expect("resolved Bag path")
         })
     }
     fn observed(&self, branch: &[usize]) -> bool {
@@ -475,7 +483,7 @@ impl Bag {
                     if parent.nodes[index].resolver.is_some() {
                         return Err(BagError::ExistingResolver(label.clone()));
                     }
-                    parent.nodes[index].value = Value::Bag(child);
+                    parent.nodes.content_mut(index).value = Value::Bag(child);
                 } else {
                     parent.nodes.push(BagNode::new(label, child));
                 }
@@ -515,7 +523,7 @@ impl Bag {
         let index = if let Some(s) = reference.strip_prefix('#') {
             s.parse::<usize>().ok()
         } else {
-            self.nodes.iter().position(|n| n.label == reference)
+            self.nodes.label_position(reference)
         }
         .ok_or_else(|| BagError::InvalidPosition(position.into()))?;
         Ok(index.saturating_add(usize::from(after)).min(self.len()))
@@ -523,8 +531,8 @@ impl Bag {
 
     /// Insert a literal node or replace the existing node at its original ordinal.
     pub fn append_node(&mut self, node: BagNode) {
-        if let Some(index) = self.nodes.iter().position(|n| n.label == node.label) {
-            let old = std::mem::replace(&mut self.nodes[index], node);
+        if let Some(index) = self.nodes.label_position(&node.label) {
+            let old = std::mem::replace(self.nodes.content_mut(index), node);
             if !self.listeners.is_empty() {
                 self.emit(
                     &[],
@@ -614,7 +622,7 @@ impl Bag {
                 .nodes
                 .insert(index, BagNode::new(label, Value::default()));
         }
-        let node = &mut parent.nodes[index];
+        let node = parent.nodes.content_mut(index);
         if !attr_only {
             if let Value::Resolver(r) = value {
                 node.resolver = Some(r);
@@ -650,7 +658,7 @@ impl Bag {
             );
         }
         if options.fired {
-            self.at_mut(branch).nodes[index].value = Value::default();
+            self.at_mut(branch).nodes.content_mut(index).value = Value::default();
         }
         Ok(())
     }
@@ -702,6 +710,7 @@ impl Bag {
     }
 }
 
+mod container;
 mod query;
 pub use query::{QueryCell, QueryOptions};
 
