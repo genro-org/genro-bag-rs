@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+### Changed
+
+- Index literal labels when a Bag grows beyond eight nodes. Reads preserve
+  node order, duplicate handling and the priority of labels over selectors.
+- Allocate resolver state only for resolver values. Allocate callback maps
+  on subscription and release them when the last subscriber is removed.
+- Check label lookups, event payloads and serialized Bags against Python and
+  JavaScript in CI. See COMPATIBILITY.md for runtime differences.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added
@@ -37,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 First release.
 
-[Unreleased]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/genro-org/genro-bag-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/genro-org/genro-bag-rs/compare/v0.1.0...v0.2.0

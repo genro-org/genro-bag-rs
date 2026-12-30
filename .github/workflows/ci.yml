@@ -38,10 +38,13 @@ jobs:
         with:
           node-version: 24
       - run: |
-          python -m pip install --quiet genro-bag genropy
+          python -m pip install --quiet genro-bag genropy msgpack
           python -m pip list | grep -i genro
           npm install --no-audit --no-fund --package-lock=false @genrojs/bag
           npm ls @genrojs/bag
+          export GENRO_BAG_PYTHON="$(command -v python)"
+          export GENRO_BAG_JS="$PWD/node_modules/@genrojs/bag"
+          cargo test --locked --no-fail-fast -- --ignored --test-threads=1
           python tests/interop/document.py
           node tests/interop/document.mjs
       - uses: actions/upload-artifact@v4
