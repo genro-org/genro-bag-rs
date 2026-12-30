@@ -68,7 +68,8 @@ enum Source {
     Opaque(String),
 }
 
-pub struct Resolver {
+pub struct Resolver(Box<ResolverData>);
+struct ResolverData {
     source: Source,
     options: ResolverOptions,
     wire: Option<(String, Attrs)>,
@@ -82,38 +83,38 @@ pub struct Resolver {
 // The callback implementation may be shared; the loaded result never is.
 impl Clone for Resolver {
     fn clone(&self) -> Self {
-        Self {
-            source: self.source.clone(),
-            options: self.options.clone(),
-            wire: self.wire.clone(),
-            retry: self.retry.clone(),
-            as_bag: self.as_bag,
+        Self(Box::new(ResolverData {
+            source: self.0.source.clone(),
+            options: self.0.options.clone(),
+            wire: self.0.wire.clone(),
+            retry: self.0.retry.clone(),
+            as_bag: self.0.as_bag,
             last_load: None,
             cached: None,
-        }
+        }))
     }
 }
 
 impl fmt::Debug for Resolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match &self.source {
+        let kind = match &self.0.source {
             Source::Callback(_) => "callback",
             Source::Opaque(_) => "opaque",
         };
         f.debug_struct("Resolver")
             .field("kind", &kind)
-            .field("options", &self.options)
+            .field("options", &self.0.options)
             .finish()
     }
 }
 
 impl PartialEq for Resolver {
     fn eq(&self, other: &Self) -> bool {
-        self.as_bag == other.as_bag
-            && self.options == other.options
-            && self.retry == other.retry
-            && self.wire == other.wire
-            && match (&self.source, &other.source) {
+        self.0.as_bag == other.0.as_bag
+            && self.0.options == other.0.options
+            && self.0.retry == other.0.retry
+            && self.0.wire == other.0.wire
+            && match (&self.0.source, &other.0.source) {
                 (Source::Callback(l), Source::Callback(r)) => Arc::ptr_eq(l, r),
                 (Source::Opaque(l), Source::Opaque(r)) => l == r,
                 _ => false,
@@ -123,7 +124,7 @@ impl PartialEq for Resolver {
 
 impl Resolver {
     fn new(source: Source, options: ResolverOptions) -> Self {
-        Self {
+        Self(Box::new(ResolverData {
             source,
             options,
             wire: None,
@@ -131,7 +132,7 @@ impl Resolver {
             as_bag: false,
             last_load: None,
             cached: None,
-        }
+        }))
     }
 
     pub fn callback<F>(options: ResolverOptions, callback: F) -> Self
@@ -168,31 +169,31 @@ impl Resolver {
     /// Attempt the Python inline Bag conversion when this resolver is attached.
     /// Nonconvertible or empty results remain their original type.
     pub fn with_as_bag(mut self, as_bag: bool) -> Self {
-        self.wire = None;
-        self.as_bag = as_bag;
+        self.0.wire = None;
+        self.0.as_bag = as_bag;
         self
     }
 
     pub fn with_retry(mut self, policy: RetryPolicy) -> Self {
-        self.wire = None;
-        self.retry = Some(policy);
+        self.0.wire = None;
+        self.0.retry = Some(policy);
         self
     }
 
     pub fn options(&self) -> &ResolverOptions {
-        &self.options
+        &self.0.options
     }
 
     /// Invalidating a cache never evaluates the callback or changes the last static value.
     pub fn reset(&mut self) {
-        self.last_load = None;
+        self.0.last_load = None;
     }
 
     fn expired_at(&self, now: Instant) -> bool {
-        let Some((then, _)) = &self.last_load else {
+        let Some((then, _)) = &self.0.last_load else {
             return true;
         };
-        match self.options.cache {
+        match self.0.options.cache {
             CachePolicy::Never => true,
             CachePolicy::Forever => false,
             CachePolicy::Ttl(ttl) => now.saturating_duration_since(*then) > ttl,
@@ -204,7 +205,7 @@ impl Resolver {
     }
 
     fn effective(&self, attributes: &Attrs, overrides: &Attrs) -> Attrs {
-        let mut result = self.options.parameters.clone();
+        let mut result = self.0.options.parameters.clone();
         for (key, value) in &mut result {
             if let Some(current) = attributes.get(key) {
                 *value = current.clone();
@@ -217,35 +218,36 @@ impl Resolver {
     fn hit(&self, params: &Attrs, stored: Option<&Value>) -> Option<Value> {
         if self.expired()
             || self
+                .0
                 .last_load
                 .as_ref()
                 .is_none_or(|(_, previous)| previous != params)
         {
             return None;
         }
-        if !self.options.read_only && stored.is_some() {
+        if !self.0.options.read_only && stored.is_some() {
             stored.cloned()
         } else {
-            self.cached.as_deref().cloned()
+            self.0.cached.as_deref().cloned()
         }
     }
 
     fn finalize(&mut self, params: Attrs, value: &Value, stored: Option<&mut Value>) {
-        self.last_load = Some((Instant::now(), params));
-        if !self.options.read_only {
+        self.0.last_load = Some((Instant::now(), params));
+        if !self.0.options.read_only {
             if let Some(slot) = stored {
                 *slot = value.clone();
                 return;
             }
         }
-        if !self.options.read_only || self.options.cache != CachePolicy::Never {
-            self.cached = Some(Box::new(value.clone()));
+        if !self.0.options.read_only || self.0.options.cache != CachePolicy::Never {
+            self.0.cached = Some(Box::new(value.clone()));
         }
     }
 
     fn load(&self, params: &Attrs) -> ResultValue {
-        match &self.source {
-            Source::Callback(callback) => match &self.retry {
+        match &self.0.source {
+            Source::Callback(callback) => match &self.0.retry {
                 Some(policy) => policy.run(|| callback(params)),
                 None => callback(params),
             },
@@ -272,10 +274,10 @@ impl Resolver {
         if overrides.is_empty() {
             // Python persists declared parameters from normal reads. Removing
             // a node override subsequently keeps the last effective input.
-            self.options.parameters = params.clone();
+            self.0.options.parameters = params.clone();
         }
         let mut value = self.load(&params)?;
-        if let Some(registry) = registry.filter(|_| self.as_bag && stored.is_some()) {
+        if let Some(registry) = registry.filter(|_| self.0.as_bag && stored.is_some()) {
             if let Some(bag) = convert_inline(registry, &value).filter(|b| !b.is_empty()) {
                 value = Value::Bag(bag);
             }
@@ -292,13 +294,13 @@ impl Resolver {
 
     /// This is the resolver's own cache. Writable attached results live on their node.
     pub fn private_cached_value(&self) -> Option<&Value> {
-        self.cached.as_deref()
+        self.0.cached.as_deref()
     }
 
     fn change_attachment(&mut self) {
-        if !self.options.read_only {
+        if !self.0.options.read_only {
             self.reset();
-            self.cached = None;
+            self.0.cached = None;
         }
     }
 
@@ -333,18 +335,18 @@ impl Resolver {
     }
 
     fn attach_description(&mut self, wire: String) {
-        self.wire = Some((wire, self.options.parameters.clone()));
+        self.0.wire = Some((wire, self.0.options.parameters.clone()));
     }
 
     pub fn to_wire_string(&self) -> Result<String, String> {
-        if let Some((wire, initial)) = &self.wire {
+        if let Some((wire, initial)) = &self.0.wire {
             let mut desc: serde_json::Value =
                 serde_json::from_str(&wire["::RSLV:".len()..]).map_err(|e| e.to_string())?;
             let mut changed = false;
             let kwargs = desc["kwargs"]
                 .as_object_mut()
                 .ok_or("missing resolver kwargs")?;
-            for (name, input) in &self.options.parameters {
+            for (name, input) in &self.0.options.parameters {
                 if initial.get(name) != Some(input) {
                     kwargs.insert(name.clone(), json_parameter(input)?);
                     changed = true;
@@ -356,7 +358,7 @@ impl Resolver {
                 Ok(wire.clone())
             };
         }
-        match &self.source {
+        match &self.0.source {
             Source::Opaque(s) => Ok(s.clone()),
             _ => Err("unregistered callback cannot be serialized".into()),
         }
@@ -481,10 +483,10 @@ impl BagNode {
                 &Attrs::new(),
                 Some(&mut self.value),
             )?;
-            if !resolver.options.read_only {
+            if !resolver.0.options.read_only {
                 &mut self.value
             } else {
-                resolver.cached.as_deref_mut().unwrap_or(&mut temporary)
+                resolver.0.cached.as_deref_mut().unwrap_or(&mut temporary)
             }
         } else {
             &mut self.value
