@@ -1,6 +1,6 @@
 [package]
 name = "genro-bag"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "Apache-2.0"
 description = "Ordered hierarchical Genro Bags with node attributes"
@@ -17,6 +17,8 @@ rmp = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 indexmap = "2"
+# The hash table that indexmap uses. It holds positions, without a copy of the keys.
+hashbrown = { version = "0.17", default-features = false }
 
 roxmltree = "0.21"
 uuid = {version="1", features=["v1","v4"]}

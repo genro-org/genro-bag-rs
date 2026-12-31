@@ -43,7 +43,7 @@ impl ResolverRegistry {
     }
 
     fn bind(&self, opaque: Resolver) -> Result<Resolver, String> {
-        let Source::Opaque(wire) = &opaque.source else {
+        let Source::Opaque(wire) = &opaque.0.source else {
             return Ok(opaque);
         };
         // from_wire_string already validated the description or token syntax.
@@ -85,9 +85,9 @@ impl ResolverRegistry {
             b: &mut Bag,
             visit: &mut impl FnMut(&mut Resolver) -> Result<(), String>,
         ) -> Result<(), String> {
-            for n in &mut b.nodes {
+            for n in b.nodes.iter_mut() {
                 if let Some(r) = &mut n.resolver {
-                    if matches!(r.source, Source::Opaque(_)) {
+                    if matches!(r.0.source, Source::Opaque(_)) {
                         visit(r)?;
                     }
                 }
@@ -103,7 +103,7 @@ impl ResolverRegistry {
             visit: &mut impl FnMut(&mut Resolver) -> Result<(), String>,
         ) -> Result<(), String> {
             match v {
-                Value::Resolver(r) if matches!(r.source, Source::Opaque(_)) => visit(r)?,
+                Value::Resolver(r) if matches!(r.0.source, Source::Opaque(_)) => visit(r)?,
                 Value::List(l) => {
                     for v in l {
                         walk_value(v, visit)?

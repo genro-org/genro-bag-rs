@@ -111,7 +111,7 @@ fn options(
 }
 
 fn configure(mut resolver: Resolver, kw: &Map<String, Json>) -> Result<Resolver, String> {
-    resolver.as_bag = !resolver.options.read_only;
+    resolver.0.as_bag = !resolver.0.options.read_only;
     if let Some(v) = kw.get("as_bag").filter(|v| !v.is_null()) {
         resolver = resolver.with_as_bag(v.as_bool().ok_or("as_bag must be a boolean")?);
     }

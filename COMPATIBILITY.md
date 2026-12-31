@@ -4,7 +4,7 @@ The target is full compatibility with Python Genro Bag. Compare JavaScript on th
 
 | Area | Evidence in the Rust repository | Open contracts to check against upstream |
 | --- | --- | --- |
-| Nodes and paths | Ordered nodes, selector and attribute reads, mutations, nested values and removal. See `tests/core.rs`. | Parent and root navigation, borrowed node identity after detachment, subtrees shared by multiple parents, and the remaining construction and ingestion cases. |
+| Nodes and paths | Ordered nodes, selector and attribute reads, mutations, nested values and removal. See `tests/core.rs`. Lookup by label after each kind of change. See `tests/label_index.rs`. | Parent and root navigation, borrowed node identity after detachment, subtrees shared by multiple parents, and the remaining construction and ingestion cases. |
 | Queries | Coverage in `tests/core.rs` for inspection, lookup, static and dynamic leaves, stable multi-key ordering and sums over integers and finite decimals. | Qualify every query, traversal, projection and update option against the Python query and population suites, including dynamic resolver reads and Python-only options. |
 | Events | Event kinds and path lists, before/after data, attribute differences, subscription replacement, fired writes, child-first delivery and nested transaction notifications. See `tests/events.rs` and `tests/core.rs`. | Upstream BagNode-level subscribers, in-place mutation through node handles, reentrant callback ordering and all async/reactive contracts. |
 | Resolvers | Callback cache modes, declared inputs, one-off reads, retry policies, readonly storage, class registry, opaque wire descriptors, UUID and environment resolvers. See `src/resolver` and `tests/resolver.rs`. | File, directory, URL and OpenAPI resolvers, signed descriptor verification, specialized loading and invalidation, and the full Python resolver specifications. |
@@ -18,6 +18,60 @@ The target is full compatibility with Python Genro Bag. Compare JavaScript on th
 - The base resolver's default readonly policy differs. The zero-cache Python base loader leaves the stored node value untouched after reading; the JavaScript base loader writes the result there. Rust follows the Python base rule. Callback resolver defaults are tested separately.
 - UUID generation: Rust and Python honor the requested UUID version (1 or 4). The tested JS resolver always returns version 4.
 - Escaped dots in a path and typed values in attribute selectors differ between the Python and JavaScript checkouts. The Rust core tests distinguish escaped path parsing from literal-key ingestion.
+
+## Lookup by label
+
+The reference is Python `genro-bag` 0.34.0 and JavaScript `@genrojs/bag` 0.15.0. `src/bag/container.rs` is the Rust counterpart of Python `BagNodeContainer`. Python keeps a list of nodes and a dictionary from label to node. Rust keeps a list of nodes and an index from label to position. The index holds no label and no value.
+
+The cases are in `tests/fixtures/label_index.json`. Each step has the Rust result, and the Python or JavaScript result where it differs. `tests/label_index.rs` runs the cases in Rust. Its ignored test runs `tests/interop/label_index.py` and `tests/interop/label_index.mjs`, and compares results, event payloads and TYTX documents in both directions. CI runs this test against the installed Python and JavaScript packages and records their versions.
+
+### Differences
+
+| Operation | Python | JavaScript | Rust |
+| --- | --- | --- | --- |
+| Edit of the label of a node in a Bag, then a read by path | `get_item` finds the node by its old label only. `get_node` and `in` find it by neither label. | All reads find the node by its old label only. | All reads find the node by its new label only. |
+| Write to the old label after the edit | Updates the edited node. | Updates the edited node. | Adds a node. |
+| Write to the new label after the edit | Adds a second node with this label. | Adds a second node with this label. | Updates the edited node. |
+| Edit that gives two nodes the same label, then removal of the first | The second node has no label lookup. | The second node has no label lookup. | The label finds the second node. |
+| `pop` with a selector, such as `#2` or `#id=x` | Removes nothing and returns None. | Removes the node. | Removes the node. |
+| Attribute selector with a type suffix, such as `#id=7::L` | Compares the text. | Compares the typed value. | Compares the text. |
+| Attribute selector with a name such as `my-key` | Finds the node. | Finds nothing. | Finds the node. |
+| Escaped dot in a path | One label, with the escape. | Two labels. | One label, with the escape. |
+| Reason in the event of a `?attribute` write | `"True"` | `"true"` | None |
+
+- The label edit is an intentional difference. Python and JavaScript keep a stale dictionary entry. Rust 0.2.1 read the live label, and Rust still does.
+- The `pop` with a selector is the behavior of Rust 0.2.1. A change to the Python result breaks the public API. It is an open decision.
+- A literal label has priority over a selector with the same text in the three languages.
+
+### Label edits
+
+`Bag::get_node_mut` gives a `&mut BagNode`, and its `label` field is public. No code of the crate runs when the caller changes this field. The index therefore records the position of the last node that it gave out.
+
+- A lookup compares the live label of each node that the index gives, and the label of the recorded node.
+- The next call that changes the index puts the recorded node under its present label.
+- A lookup does not change the Bag. There is no lock, no interior mutability and no unsafe code. A Bag stays `Send` and `Sync`.
+- Two nodes can have the same label after an edit. The lookup gives the first one in the order.
+
+### Costs
+
+n is the number of nodes in one Bag.
+
+| Operation | Cost |
+| --- | --- |
+| Hit or miss by label, 8 nodes or less | A linear scan until the Bag first grows past eight nodes. |
+| Hit or miss by label, more than 8 nodes | One hash, expected constant time. k nodes with the same label add k comparisons. |
+| Position selector `#n` | One label lookup, because a literal label has priority. Then constant time. |
+| Attribute or value selector | One label lookup, then a scan of the nodes. |
+| Update of a node | One label lookup. |
+| Addition or removal at the end | Expected constant time, amortized. |
+| Insertion or removal at another position | Linear, as before: the list moves the next nodes, and the index moves their positions. |
+| `get_node_mut` | One label lookup and one more hash. The next change of the index adds one hash. |
+| Construction | One or two hashes for each node, and the growth of the table. |
+| Clone | One copy of the table with the nodes. |
+
+- Memory: each Bag has one more pointer. A Bag with an index has one small fixed record and a table. The table has 9 bytes for each slot. The number of slots is a power of two, and at most 7/8 of the slots are used.
+- The table does not shrink after removals. The list of nodes does not shrink either.
+- `examples/label_index.rs` measures time and memory at different widths and depths. The threshold of eight is an implementation detail.
 
 ## TYTX through genro-tytx
 

@@ -102,7 +102,7 @@ fn ttl_expires_only_after_boundary_and_null_can_be_cached() {
     );
     assert!(r.expired());
     r.resolve(&Attrs::new()).unwrap();
-    let then = r.last_load.as_ref().unwrap().0;
+    let then = r.0.last_load.as_ref().unwrap().0;
     assert!(!r.expired_at(then + Duration::from_secs(1)));
     assert!(r.expired_at(then + Duration::from_millis(1001)));
     assert_eq!(r.private_cached_value(), Some(&Value::default()));

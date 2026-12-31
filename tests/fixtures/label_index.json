@@ -1,0 +1,222 @@
+[
+  {
+    "name": "wide",
+    "steps": [
+      [["fill", "wide.n", 40], "ok"],
+      [["node", "wide.n000"], "n000"],
+      [["node", "wide.n039"], "n039"],
+      [["has", "wide.n040"], false],
+      [["get", "wide.n040"], null],
+      [["get", "wide.n017"], 17],
+      [["get", "wide.#17"], 17],
+      [["node", "wide.#39"], "n039"],
+      [["has", "wide.#40"], false],
+      [["set", "wide.first", -1, "<"], "ok"],
+      [["set", "wide.before", 100, "<n020"], "ok"],
+      [["set", "wide.after", 101, ">n020"], "ok"],
+      [["set", "wide.fifth", 5, "#5"], "ok"],
+      [["node", "wide.#0"], "first"],
+      [["node", "wide.#5"], "fifth"],
+      [["get", "wide.#6"], 4],
+      [["node", "wide.#22"], "before"],
+      [["node", "wide.#23"], "n020"],
+      [["node", "wide.#24"], "after"],
+      [["pop", "wide.n000"], 0],
+      [["pop", "wide.n000"], null],
+      [["get", "wide.#1"], 1],
+      [["node", "wide.#23"], "after"],
+      [["set", "wide.n000", 7], "ok"],
+      [["node", "wide.#43"], "n000"],
+      [["get", "wide.n000"], 7],
+      [["set", "wide.x", 1, "<missing"], "error"],
+      [["set", "wide.x", 1, "@bad"], "error"],
+      [["has", "wide.x"], false],
+      [["set", "wide.#3", 1], "error"],
+      [["wire"], "ok"],
+      [["get", "wide.n000"], 7],
+      [["node", "wide.#43"], "n000"],
+      [["node", "wide.#23"], "after"],
+      [["copy"], "ok"],
+      [["pop", "wide.after"], 101],
+      [["node", "wide.#23"], "n021"],
+      [["get", "wide.n039"], 39],
+      [["has", "wide.after"], false]
+    ]
+  },
+  {
+    "name": "depth",
+    "steps": [
+      [["fill", "n001.n002.n003.n", 12], "ok"],
+      [["fill", "n001.n002.n", 12], "ok"],
+      [["fill", "n001.x", 12], "ok"],
+      [["get", "n001.n002.n003"], 3],
+      [["get", "n001.n002.n003.n004"], null],
+      [["node", "n001.#0.#11"], "n011"],
+      [["has", "n001.n002.n011.leaf"], false],
+      [["has", "n001.missing.n001"], false],
+      [["set", "n001.n002.n005.deep", 9], "ok"],
+      [["get", "n001.n002.n005.deep"], 9],
+      [["keys", "n001.n002.n005"], ["deep"]],
+      [["get", "n001.x011"], 11]
+    ]
+  },
+  {
+    "name": "replaced_contents",
+    "start": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10},
+    "steps": [
+      [["get", "j"], 10],
+      [["replace", {"r0": 0, "r1": 1, "r2": 2, "r3": 3, "r4": 4, "r5": 5, "r6": 6, "r7": 7, "r8": 8}], "ok"],
+      [["get", "j"], null],
+      [["get", "r8"], 8],
+      [["node", "#0"], "r0"],
+      [["replace", {"a": 5}], "ok"],
+      [["get", "r8"], null],
+      [["keys", ""], ["a"]]
+    ]
+  },
+  {
+    "name": "literal_labels",
+    "start": {"#0": "zero", "#1": "one", "#id=7": "attribute", "plain": "value", "a.b": "dot", "c": 3, "d": 4, "e": 5, "f": 6, "g": 7},
+    "steps": [
+      [["node", "#0"], "#0"],
+      [["node", "#1"], "#1"],
+      [["node", "#2"], "#id=7"],
+      [["get", "#id=7"], "attribute"],
+      [["pop", "#1"], "one"],
+      [["get", "#1"], "attribute"],
+      [["node", "#0"], "#0"],
+      [["get", "a.b"], null],
+      [["pop", "#0"], "zero"],
+      [["node", "#0"], "#id=7"],
+      [["keys", ""], ["#id=7", "plain", "a.b", "c", "d", "e", "f", "g"]],
+      [["wire"], "ok"],
+      [["get", "#id=7"], "attribute"],
+      [["node", "#2"], "a.b"]
+    ]
+  },
+  {
+    "name": "selectors",
+    "start": {"rows": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10}},
+    "steps": [
+      [["set", "rows.c?id", "7"], "ok"],
+      [["set", "rows.d?id", 7], "ok"],
+      [["set", "rows.f?id", "7"], "ok"],
+      [["set", "rows.h?my-key", "k"], "ok"],
+      [["set", "rows.b", "x"], "ok"],
+      [["set", "rows.e", "x"], "ok"],
+      [["node", "rows.#id=7"], "c"],
+      [["node", "rows.#id=missing"], null],
+      [["node", "rows.#id=7::L"], null, {"javascript": "d"}],
+      [["node", "rows.#my-key=k"], "h", {"javascript": null}],
+      [["node", "rows.#=x"], "b"],
+      [["node", "rows.#3"], "d"],
+      [["node", "rows.#003"], "d"],
+      [["node", "rows.#-1"], null],
+      [["node", "rows.#"], null],
+      [["node", "rows.#10"], null],
+      [["pop", "rows.c"], 3],
+      [["node", "rows.#id=7"], "f"]
+    ]
+  },
+  {
+    "name": "selector_removal",
+    "start": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10},
+    "steps": [
+      [["set", "e?id", "x"], "ok"],
+      [["pop", "#2"], 3, {"python": null}],
+      [["keys", ""], ["a", "b", "d", "e", "f", "g", "h", "i", "j"], {"python": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]}],
+      [["pop", "#id=x"], 5, {"python": null}],
+      [["pop", "#20"], null],
+      [["has", "e"], false, {"python": true}]
+    ],
+    "document_differs": ["python"]
+  },
+  {
+    "name": "escaped_paths",
+    "steps": [
+      [["set", "a\\.b", 1], "ok"],
+      [["set", "branch.x\\.y", 2], "ok"],
+      [["fill", "branch.n", 12], "ok"],
+      [["keys", ""], ["a\\.b", "branch"], {"javascript": ["a\\", "branch"]}],
+      [["get", "a\\.b"], 1],
+      [["get", "branch.x\\.y"], 2],
+      [["node", "branch.#0"], "x\\.y", {"javascript": "x\\"}],
+      [["get", "a.b"], null],
+      [["has", "branch.x\\.z"], false],
+      [["has", "branch..n001"], true],
+      [["wire"], "ok"],
+      [["get", "branch.x\\.y"], 2]
+    ],
+    "document_differs": ["javascript"]
+  },
+  {
+    "name": "label_edit",
+    "start": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10},
+    "steps": [
+      [["rename", "a", "z"], "ok"],
+      [["keys", ""], ["z", "b", "c", "d", "e", "f", "g", "h", "i", "j"]],
+      [["get", "a"], null, {"python": 1, "javascript": 1}],
+      [["get", "z"], 1, {"python": null, "javascript": null}],
+      [["node", "a"], null, {"javascript": "z"}],
+      [["node", "z"], "z", {"python": null, "javascript": null}],
+      [["has", "a"], false, {"javascript": true}],
+      [["has", "z"], true, {"python": false, "javascript": false}],
+      [["node", "#0"], "z"],
+      [["set", "z", 26], "ok"],
+      [["set", "a", 27], "ok"],
+      [["keys", ""], ["z", "b", "c", "d", "e", "f", "g", "h", "i", "j", "a"], {"python": ["z", "b", "c", "d", "e", "f", "g", "h", "i", "j", "z"], "javascript": ["z", "b", "c", "d", "e", "f", "g", "h", "i", "j", "z"]}],
+      [["get", "#0"], 26, {"python": 27, "javascript": 27}]
+    ],
+    "document_differs": ["python", "javascript"]
+  },
+  {
+    "name": "label_edit_duplicate",
+    "start": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10},
+    "steps": [
+      [["rename", "c", "b"], "ok"],
+      [["get", "b"], 2],
+      [["node", "#2"], "b"],
+      [["pop", "b"], 2],
+      [["get", "b"], 3, {"python": null, "javascript": null}],
+      [["keys", ""], ["a", "b", "d", "e", "f", "g", "h", "i", "j"]]
+    ]
+  },
+  {
+    "name": "events",
+    "start": {"branch": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9, "j": 10}},
+    "steps": [
+      [["set", "branch.a", 1], "ok"],
+      [["set", "branch.b", 20], "ok"],
+      [["set", "branch.k", 11, "<c"], "ok"],
+      [["pop", "branch.a"], 1],
+      [["set", "branch.a", 1, "#1"], "ok"],
+      [["pop", "branch.missing"], null],
+      [["set", "branch.k", 12], "ok"],
+      [["set", "branch.c?id", "x"], "ok"],
+      [["set", "new.leaf", 1], "ok"],
+      [["pop", "new.leaf"], 1],
+      [["set", "top", 2], "ok"],
+      [["pop", "top"], 2],
+      [["fill", "branch.n", 3], "ok"],
+      [["pop", "branch.n001"], 1],
+      [["keys", "branch"], ["b", "a", "k", "c", "d", "e", "f", "g", "h", "i", "j", "n000", "n002"]]
+    ],
+    "events": [
+      [["upd_value", ["branch", "b"], "b", null, null, 2, 20, null]],
+      [["ins", ["branch"], "k", 2, null, null, 11, null]],
+      [["del", ["branch"], "a", 0, null, null, 1, null]],
+      [["ins", ["branch"], "a", 1, null, null, 1, null]],
+      [["upd_value", ["branch", "k"], "k", null, null, 11, 12, null]],
+      [["upd_attrs", ["branch", "c"], "c", null, null, null, 3, {"id": [null, "x"]}], {"python": ["upd_attrs", ["branch", "c"], "c", null, "True", null, 3, {"id": [null, "x"]}], "javascript": ["upd_attrs", ["branch", "c"], "c", null, "true", null, 3, {"id": [null, "x"]}]}],
+      [["ins", [], "new", 1, "autocreate", null, null, null]],
+      [["ins", ["new"], "leaf", 0, null, null, 1, null]],
+      [["del", ["new"], "leaf", 0, null, null, 1, null]],
+      [["ins", [], "top", 2, null, null, 2, null]],
+      [["del", null, "top", 2, null, null, 2, null]],
+      [["ins", ["branch"], "n000", 11, null, null, 0, null]],
+      [["ins", ["branch"], "n001", 12, null, null, 1, null]],
+      [["ins", ["branch"], "n002", 13, null, null, 2, null]],
+      [["del", ["branch"], "n001", 12, null, null, 1, null]]
+    ]
+  }
+]

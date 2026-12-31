@@ -166,7 +166,7 @@ impl Bag {
     /// Python yields the tuples. Rust returns them in a Vec.
     fn node_flattener(&self, registry: &Registry) -> Result<Vec<FlatRow>> {
         fn nodes<'a>(bag: &'a Bag, prefix: &[String], out: &mut Vec<(Vec<String>, &'a BagNode)>) {
-            for node in &bag.nodes {
+            for node in bag.nodes.iter() {
                 let mut path = prefix.to_vec();
                 path.push(node.label.clone());
                 out.push((path.clone(), node));

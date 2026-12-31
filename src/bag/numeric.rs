@@ -291,7 +291,7 @@ impl Bag {
             let reverse = matches!(mode.trim(), "d" | "D");
             let lower = matches!(mode.trim(), "a" | "d");
             let mut keys = Vec::with_capacity(indices.len());
-            for n in &mut self.nodes {
+            for n in self.nodes.iter_mut() {
                 let key = if column.eq_ignore_ascii_case("#k") {
                     n.label.as_str().into()
                 } else if column.eq_ignore_ascii_case("#v") {
@@ -336,11 +336,13 @@ impl Bag {
                 return Err(e);
             }
         }
-        let mut old: Vec<_> = self.nodes.drain(..).map(Some).collect();
+        let old = std::mem::take(&mut self.nodes).into_list();
+        let mut old: Vec<_> = old.into_iter().map(Some).collect();
         self.nodes = indices
             .into_iter()
             .map(|i| old[i].take().expect("index permutation"))
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         Ok(())
     }
 }
